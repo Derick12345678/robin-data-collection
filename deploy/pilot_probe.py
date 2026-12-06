@@ -13,6 +13,11 @@ import types
 
 def aggregate(outcome, cap):
     rows = outcome["results"][:cap]
+    # Bad source entries are counted/excluded by capture, not allowed to crash
+    # the entire query while computing availability counters.
+    def text_value(row, key):
+        value = row.get(key, '') if isinstance(row, dict) else ''
+        return value if isinstance(value, str) else ''
     stats = outcome["stats"]
     names = ["engines_queried", "engines_answered", "engines_empty", "engines_failed",
              "results_raw", "results_after_dedup", "results_kept", "results_dropped_abuse"]
@@ -22,11 +27,11 @@ def aggregate(outcome, cap):
     if counts["engines_answered"] + counts["engines_empty"] + counts["engines_failed"] != counts["engines_queried"]:
         raise ValueError("Inconsistent engine coverage")
     return {"coverage": counts, "returned_count": len(rows),
-            "title_available_count": sum(bool(row.get("title")) for row in rows),
-            "url_available_count": sum(bool(row.get("link")) for row in rows),
+            "title_available_count": sum(bool(text_value(row, 'title')) for row in rows),
+            "url_available_count": sum(bool(text_value(row, 'link')) for row in rows),
             "snippet_available_count": 0,
-            "titles_exceeding_robin_character_cap": sum(len(row.get("title", "")) > 200 for row in rows),
-            "urls_exceeding_robin_character_cap": sum(len(row.get("link", "")) > 500 for row in rows),
+            "titles_exceeding_robin_character_cap": sum(len(text_value(row, 'title')) > 200 for row in rows),
+            "urls_exceeding_robin_character_cap": sum(len(text_value(row, 'link')) > 500 for row in rows),
             "result_cap_applied": len(outcome["results"]) > cap}
 
 
@@ -49,11 +54,19 @@ def search_status(text, stats):
     raise ValueError("Search status and coverage disagree")
 
 
-def server_source(stats_path, cap, aggregate_source, deadline_path=None, *, engine_timeout=(20, 30)):
+def server_source(stats_path, cap, aggregate_source, deadline_path=None, *, engine_timeout=(20, 30), diagnostics_path=None):
     if (not isinstance(engine_timeout, (tuple, list)) or len(engine_timeout) != 2
             or any(type(value) is not int or not 1 <= value <= 90 for value in engine_timeout)):
         raise ValueError("Invalid engine timeout")
     deadline_path = deadline_path or Path(stats_path).with_name("operation-deadline")
+    diagnostic_handler = ''
+    if diagnostics_path is not None:
+        diagnostic_handler = (
+            " except BaseException as error:\n"
+            "  from robin_collect.diagnostics import safe_diagnostics\n"
+            "  Path(" + repr(str(diagnostics_path)) + ").write_text(json.dumps(safe_diagnostics(error,'search_aggregate')))\n"
+            "  raise\n"
+        )
     return (
         "import anyio,json,os,signal,time,search,mcp_server; from pathlib import Path; from requests.adapters import HTTPAdapter\n"
         "signal.signal(signal.SIGALRM, lambda *_: os._exit(124))\n"
@@ -74,6 +87,7 @@ def server_source(stats_path, cap, aggregate_source, deadline_path=None, *, engi
         "  outcome=search.get_search_results_detailed(query,max_workers=threads)\n"
         "  with open(" + repr(str(stats_path)) + ",'w') as stream: json.dump(aggregate(outcome," + str(cap) + "),stream)\n"
         "  return outcome\n"
+        + diagnostic_handler +
         " finally:\n"
         "  signal.setitimer(signal.ITIMER_REAL,0)\n"
         "anyio.run(mcp_server.build_server(search_fn=observed).run_stdio_async)"

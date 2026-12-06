@@ -70,6 +70,12 @@ CSV. If editing a CSV manually, save your working copy under another filename:
 re-exporting the run replaces its generated CSV. The collector does not import
 manual CSV edits into its database.
 
+## If collection fails
+
+`capture_failed` is a pipeline error, not zero findings. Follow the
+[capture troubleshooting guide](capture-troubleshooting.md) and inspect
+`failed_queries` before starting a larger study.
+
 ## What changed from the old export
 
 Old runs saved links and hash-only titles. They cannot recover missing evidence
