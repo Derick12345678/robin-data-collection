@@ -32,6 +32,7 @@ def main(argv=None):
     parser.add_argument('--query-ids',nargs='+',help='Explicit query IDs to enable with configure')
     parser.add_argument('--hours',type=float,default=1,help='Collection window length for configure (default: 1)')
     parser.add_argument('--dry-run',action='store_true',help='Validate configure without changing the registry')
+    parser.add_argument('--study',action='store_true',help='Configure one query per information category and up to 120 direct-page attempts')
     parser.add_argument('--check-engines',action='store_true',help='Doctor only: probe search engine availability through Tor')
     parser.add_argument('--observation-id')
     parser.add_argument('--decision',choices=['candidate','rejected','needs_review'])
@@ -43,6 +44,7 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if args.check_engines and args.action!='doctor':parser.error('--check-engines requires doctor')
     if args.dry_run and args.action!='configure':parser.error('--dry-run requires configure')
+    if args.study and args.action!='configure':parser.error('--study requires configure')
     if (args.query_ids or args.hours!=1) and args.action!='configure':parser.error('--query-ids and --hours require configure')
     if args.families and args.action not in {'queries','configure'}:parser.error('--families requires queries or configure')
     if args.pilot and args.action not in {'plan','doctor','run'}:parser.error('--pilot requires plan, doctor, or run')
@@ -58,7 +60,7 @@ def main(argv=None):
                 rows=[q for q in rows if q['family'] in args.families]
             result={'status':'ready','queries':rows,'network_activity':False}
         elif args.action=='configure':
-            result=configure(ROOT,args.families or (),args.query_ids or (),args.hours,dry_run=args.dry_run)
+            result=configure(ROOT,args.families or (),args.query_ids or (),args.hours,dry_run=args.dry_run,study=args.study)
         elif args.action=='plan':
             result=config_diagnostics(ROOT,args.pilot)
         elif args.action=='doctor':
@@ -79,6 +81,8 @@ def main(argv=None):
         elif args.action in {'run','resume'}:
             if args.action=='resume' and not args.run_id:parser.error('resume requires --run-id')
             result=collect(ROOT,args.run_id,args.pilot,args.action=='resume')
+            result={key:result[key] for key in ('run_id','status','csv_file','csv_rows',
+                    'rows_with_excerpts','page_fetch_attempts','data_readiness','review_required')}
         else:
             if not args.run_id:parser.error('export/review requires --run-id')
             from robin_collect.collection import _run_id

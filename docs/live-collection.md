@@ -1,15 +1,14 @@
 # Structured live collection and review
 
-## Supported milestone
-The live adapter now connects Robin MCP search to durable sanitized observations,
-query provenance, a resumable run manifest, and a quality report. This is a
-metadata-only release. It does not retrieve result pages, send model prompts,
-produce an approved dataset, or claim that an exposure is authentic.
+## Supported workflow
+Robin search runs in a disposable Docker container using Tor. When result snippets
+do not support category review, the collector reads bounded prose from the direct
+result page. It never follows links or redirects, downloads attachments, or calls
+a model. The user-facing output is one private CSV per run in `outputs/csv/`.
 
-Untrusted titles/excerpts are transformed inside the disposable container before
-anything returns to the host. The output is strictly allowlisted. Provider keys, original source text, and remote exception messages are not
-persisted. Normalized result URLs are retained in a separate private locator
-table and CSV, as requested for source review.
+Page attempts are durably reserved before dispatch and charged across the whole
+run, including failures. A server watchdog bounds source activity, and atomic
+checkpoints preserve already-captured findings if page reading times out.
 
 ## Commands
 Run from the project directory:
@@ -40,49 +39,34 @@ window. The tracked query registry stays unchanged. A configured batch requires
 enabled, reviewed short queries and explicit valid dates; no automatic query
 refinement or pivots occur. Query text is represented by HMACs in the manifest.
 
-## Sanitization policy
-The `structured_with_private_sources` policy withholds original titles and
-excerpts, including identifiers that regex or named-entity recognition might miss.
-Result URLs are an explicit exception and may themselves contain identifiers.
+## Evidence and privacy
+Structured audit fields still withhold original free text. A separate private
+evidence table retains a redacted title and an excerpt of up to 1,200 characters,
+exported beside the private source URL in the main CSV. Redaction is best effort:
+names and contextual identifiers can remain, so human review is required before
+sharing. The full source response is never persisted.
 
-- Source URLs receive stable keyed source pseudonyms; the normalized URL is also
-  stored in the separate `source_locations` table, never in observation text.
-- Original titles become keyed title markers, never partial redacted originals.
-- Excerpts, if available, become `[TEXT_WITHHELD]`.
-- Summaries, categories, decisions, and reasons come only from finite templates.
-- Known organizations can be matched against a private exact-alias registry and
-  replaced by stable organization pseudonyms. Unknown organizations are marked
-  unknown, not guessed.
-- Missing snippets, dates, source type, and language remain explicit unknowns.
-- Dates, booleans, counters, keys, and structured values are validated before storage.
+The reader accepts HTTP(S) v3 onion addresses on standard ports and uses
+`socks5h://127.0.0.1:9050` for both HTTP and HTTPS. Redirects, attachment responses,
+common download routes and non-text MIME types are refused. HTML tables, sample
+blocks, code, scripts, forms and navigation are excluded from extracted prose.
+Each page has byte and character caps and the shared operation deadline.
 
-This provides strong data minimization, with reduced analytical detail. It is not
-a claim that every entity has been detected. No original title or source locator
-can be recovered from the review JSONL. The separate `sources.private.csv` lets
-reviewers revisit discovered pages through their research browser. Source pages
-may change or disappear; a saved URL alone does not preserve historical evidence.
-Changing a label cannot recreate missing evidence.
+Optional private `data/live/entities.json` (mode 0600) maps known organizations to
+aliases for redaction and pseudonymization. See the synthetic
+[example](../examples/entities.synthetic.json). Changing the registry requires a
+new run. Unknown entities are not guaranteed to be removed.
 
-Optional private alias configuration: create `data/live/entities.json` with mode
-0600, mapping canonical organization names to aliases. See the entirely synthetic
-[example](../examples/entities.synthetic.json). The registry is never exported or
-committed, and its keyed fingerprint is frozen per run. Entity-registry changes
-require a new run; prior sanitized snapshots remain unchanged.
-
-Regex categories can identify some emails, phone-like strings, IPv4-like values,
-and labelled secrets. All other unstructured information is still withheld. This
-also covers unknown personal names, addresses, government/financial identifiers,
-source handles, and exposed sample records without attempting to retain them.
-Container files hold structured output, result URLs, and temporary configuration/key
-material and are removed on exit. The private database and source CSV retain URLs
-for the active study; remove those files and their backups when source review is
-complete. No automatic URL expiry is implemented. This locator retention is
-separate from any future seven-day raw page-content review store.
+A saved excerpt supports reviewing a category mention, not authenticating a
+breach. Source type suggestions are heuristic and are kept separately from human
+labels. Unknown source types, dates and confidence remain explicit. No automatic
+retention expiry is implemented; remove private study material and backups when
+review and analysis are complete.
 
 ## Observation identity
 A source pseudonym uses the conservatively normalized full source URL, captured
 before MCP listing truncation. An observation ID combines that source with the
-normalized original title/excerpt under HMAC.
+normalized original title, snippet and collected page description under HMAC.
 
 - Identical text at two source URLs produces two observations.
 - The same source/content across queries or runs reuses the observation identity
@@ -124,7 +108,7 @@ UI's network namespace for Tor. It mounts no host directories, investigation
 volumes, provider credentials, or Docker socket. No temporary MCP IDs are persisted.
 
 ## Review and artifacts
-Outputs under `outputs/live/<run-id>/` are ignored by Git:
+Use `outputs/csv/<run-id>.csv` for analysis. Internal audit outputs under `data/live/runs/<run-id>/` are ignored by Git:
 - `observations.review.jsonl`: sanitized structured records, including rejected and
   uncertain observations so exclusion decisions can be audited.
 - `manifest.json`: policy/image/version fingerprints, query/attempt states, engine
@@ -147,7 +131,7 @@ cannot be recovered. Start a new run after changing queries or the capture polic
 Summary relevance counts and the private index use the latest human review when
 available, otherwise the automatic decision. Original decisions remain recorded.
 
-Record a metadata review with an opaque reviewer ID and finite reason code:
+Record a finding review with an opaque reviewer ID and finite reason code:
 
 ```bash
 python3 scripts/collect.py review --run-id my-single-query-check \
@@ -188,7 +172,8 @@ were persisted, all `needs_review` for insufficient context; every snippet and
 publication date was unavailable. A completed-run resume kept the attempt count at
 one, without a second search.
 
-This validates safe technical capture, not collection relevance or sufficient
-analytical coverage. Broader collection, optional page retrieval, richer retained
-text, entity resolution beyond known aliases, model selection, and release-approved
-CSV export remain subsequent work. The main query registry remains disabled.
+That historical run validated technical search capture, not relevance or analytical
+coverage. The new page reader and CSV export are verified with synthetic fixtures;
+live Tor availability and collection yield still require a new run on a machine
+with Docker. Entity resolution, model integration and release approval remain
+outside this workflow. The tracked query registry stays disabled until configured.

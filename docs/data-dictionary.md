@@ -1,5 +1,10 @@
 # CSV data dictionary
 
+For the main `outputs/csv/<run-id>.csv` export, use the [CSV column guide](csv-analysis.md).
+The sections below describe internal and legacy formats.
+
+## Legacy offline importer
+
 Format: UTF-8, comma-separated, header row, standard CSV quoting. Multi-valued IDs
 use semicolons. Text fields that could be spreadsheet formulas receive a leading
 apostrophe. Each export includes only observations associated with its run.

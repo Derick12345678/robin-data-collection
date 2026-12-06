@@ -21,16 +21,26 @@ def query_catalog(root):
              ('id', 'text', 'family', 'category', 'enabled')} for query in data['queries']]
 
 
-def configure(root, families=(), query_ids=(), hours=1, *, now=None, dry_run=False):
+def configure(root, families=(), query_ids=(), hours=1, *, now=None, dry_run=False, study=False):
     """Replace enabled selection explicitly; do not silently enable the full registry."""
-    if not families and not query_ids:
+    if study and (families or query_ids):
+        raise CollectionError('invalid_query')
+    if not study and not families and not query_ids:
         raise CollectionError('invalid_query')
     path = Path(root) / 'config/queries.json'
     catalog = query_catalog(root)
+    if study:
+        from .taxonomy import INFORMATION_CATEGORIES
+        # Freeze one registered query per category rather than running all 51.
+        if set(INFORMATION_CATEGORIES)-{q['family'] for q in catalog}:
+            raise CollectionError('invalid_query')
+        query_ids = [next(q['id'] for q in catalog if q['family']==family) for family in INFORMATION_CATEGORIES]
     families, query_ids = set(families), set(query_ids)
     if families - {q['family'] for q in catalog} or query_ids - {q['id'] for q in catalog}:
         raise CollectionError('invalid_query')
     data = json.loads(path.read_text(encoding='utf-8'))
+    if study:
+        data['limits'].update(pages_per_batch=120, timeout_seconds=420)
     if isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= 24 * data['scope']['collection_dates']['window_days']:
         raise CollectionError('invalid_policy')
     now = now or datetime.now(timezone.utc)
@@ -58,6 +68,7 @@ def configure(root, families=(), query_ids=(), hours=1, *, now=None, dry_run=Fal
         return {'status': 'planned' if dry_run else 'configured',
                 'query_ids': sorted(policy.enabled_ids), 'start_date_utc': start.isoformat(),
                 'end_date_utc': end.isoformat(), 'network_activity': False,
+                'page_fetch_budget': policy.limits.pages_per_batch,
                 'next_step': 'Run doctor, then run with a new --run-id. Configuration alone does not start searches.'}
     except PolicyError:
         raise CollectionError('invalid_policy') from None

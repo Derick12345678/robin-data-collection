@@ -3,13 +3,14 @@
 ## Live collection
 
 Validated query selection/window -> Docker/Tor/MCP health -> bounded Robin search
--> in-container category hints and text withholding -> private SQLite transaction
+-> bounded direct-page prose -> in-container redaction and hints -> private SQLite transaction
 -> complete staged export generation.
 
-The transport retains result metadata only; it does not retrieve result pages or
-call a model. Original titles/excerpts are withheld before host persistence.
-Normalized result URLs are kept separately in `source_locations` and the private
-source CSV so reviewers can revisit discovered pages.
+The transport retrieves descriptions from direct result pages through Tor. It
+does not call a model. Redacted titles/excerpts are kept in `private_evidence`,
+separate from structured audit observations; URLs remain in `source_locations`.
+The main CSV joins these private fields for review and Pandas analysis. Full raw
+bodies are discarded in the container.
 
 - Runs, query states, charged attempts, finite health diagnostics, and cleanup
   evidence support bounded recovery.
@@ -24,9 +25,10 @@ source CSV so reviewers can revisit discovered pages.
   human-reviewed categories from candidate pages, select the latest version per
   source in the run, and exclude conflicting simultaneous versions.
 
-Exports include review JSONL, candidate analysis CSV, descriptive metrics, quality
-counts, a manifest, and the private source index. All files are staged before a
-run directory swap. Interrupted swaps retain a recoverable private backup.
+The user-facing output is `outputs/csv/<run-id>.csv`. JSONL, metrics, quality
+counts, the manifest and source index remain internal under `data/live/runs/`.
+Each export directory is staged before replacement; interrupted swaps retain a
+recoverable private backup. The CSV can be regenerated from the database.
 
 Configuration preflight precedes database creation. Resume cleans up interrupted
 containers before checking changed policies; budgets are not refunded. Completed
