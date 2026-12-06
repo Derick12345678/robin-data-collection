@@ -101,10 +101,11 @@ Your data is in **`outputs/csv/study-batch-01.csv`**. One row represents the lat
 
 - Source URL, query IDs, and collection date.
 - Readable, redacted title and a short evidence excerpt.
-- Category suggestions and the explanation for those suggestions.
+- Category suggestions tied to exposure/data-sale context, with explanations.
+- Separate raw keyword mentions, so support contacts are not confused with exposed data.
 - Page retrieval status, source-type hint, and human review status.
 
-Failed or inaccessible pages remain visible with an explicit status. A successful run does not guarantee relevant findings or enough evidence.
+Promising data listings receive page-read budget before generic directories and services. Every retained result stays visible with its priority and retrieval status. A successful run does not guarantee relevant findings or enough evidence.
 
 ### 4. Analyze with Pandas
 

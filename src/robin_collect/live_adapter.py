@@ -47,7 +47,7 @@ class MCPDockerTransport:
             if not re.fullmatch(r'[0-9a-f]{12,64}',ui):raise RuntimeError('UI unavailable')
             payload=(self.root/'deploy/collect_probe.py').read_text(encoding='utf-8')
             pilot_source=(self.root/'deploy/pilot_probe.py').read_text(encoding='utf-8')
-            modules={name:(self.root/'src/robin_collect'/name).read_text(encoding='utf-8') for name in ['__init__.py','normalize.py','sanitize.py','observations.py','limits.py','taxonomy.py','evidence.py','diagnostics.py']}
+            modules={name:(self.root/'src/robin_collect'/name).read_text(encoding='utf-8') for name in ['__init__.py','normalize.py','sanitize.py','observations.py','limits.py','taxonomy.py','evidence.py','diagnostics.py','relevance.py']}
             request={'config':context['config'],'key':context['key'],'entities':context['entities'],
                 'query_id':query['id'],'operation_deadline_utc':context['operation_deadline_utc'],
                 'modules':modules,'pilot_source':pilot_source,'aggregate_source':self._aggregate_source(),

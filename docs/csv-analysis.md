@@ -29,9 +29,13 @@ number found, reviewed, rejected, and unavailable.
 | `evidence_basis` | `page_description`, `search_snippet`, or `search_title` |
 | `page_fetch_status` | `fetched`, `empty`, `fetch_failed`, `http_error`, `redirect_blocked`, `unsupported_content`, `blocked_url`, `budget_exhausted`, `deadline_exhausted`, or `not_attempted` |
 | `evidence_truncated` | Whether the page byte/character bound clipped the collected description; excerpts are always selective |
-| `information_categories` | Zero or more labels separated by `;`; blank means no supported label, not absence of a leak |
+| `information_categories` | Labels linked to an exposure/data-sale claim, or supplied by a reviewer; separated by `;`. Blank means no supported label, not absence of a leak |
+| `mentioned_information_categories` | Raw category words found anywhere, including support contacts or capabilities. These are diagnostic mentions, **not research labels** |
+| `claim_context` | Automatic assessment: exposure claim, data sale, discussion, uncertain, service offer, support/setup, directory, or unknown; older records are `legacy_unassessed` |
+| `category_evidence_basis` | Where automatic labels are supported: `search_title`, `description`, `title_and_description`, `none`, or `legacy_unassessed` |
+| `page_fetch_rank`, `fetch_priority_reason` | Order/reason for page inspection within the retained result set. Earlier rank gets budget first; ranking is not relevance proof |
 | `category_label_origin` | `automatic_hint`, `human_review`, or `unknown` |
-| `classification_explanation` | Explanation of automatic keyword hints; does not change when a reviewer corrects labels |
+| `classification_explanation` | Explanation of context-supported automatic hints; does not change when a reviewer corrects labels |
 | `source_type_hint` | Tentative type from wording; may be wrong or `unknown` |
 | `source_type`, `classification_confidence` | Reviewed values, otherwise `unknown` |
 | `relevance_decision`, `relevance_reason` | Candidate/rejected/needs-review and the reason |
@@ -69,6 +73,29 @@ Use the [review command](quick-start.md) to save corrections and regenerate the
 CSV. If editing a CSV manually, save your working copy under another filename:
 re-exporting the run replaces its generated CSV. The collector does not import
 manual CSV edits into its database.
+
+## Relevance and page selection
+
+A support email, key-setup instruction, or password-stealing capability is not
+evidence that records are exposed or being sold. The collector only assigns
+automatic research categories when the wording connects them to an exposure
+claim, a data sale, or discussion of one. Denials and uncertainty remain under
+review. It can still miss or misread natural language; human review is required.
+
+The bounded page-read budget goes first to explicit claims and possible data
+listings, then category-related/unknown results, then generic directories and
+services. All retained search results stay in the CSV, including exclusions and
+unfetched pages. Selection does not follow links or search beyond the returned
+result cap. Rank and reason make this sampling choice visible.
+
+`rows_with_excerpts` counts available descriptions; `rows_with_relevant_evidence`
+counts rows with descriptions, labels supported by the description (or supplied
+by a human reviewer), and a candidate/needs-review decision. A title-only claim
+with unrelated page text does not qualify. Neither is a count of confirmed breaches. A run with only unrelated
+text reports `insufficient_relevant_evidence`.
+
+Start a new run after upgrading the contextual-label policy. Existing CSVs and
+review histories are preserved, and old snapshots are not silently relabeled.
 
 ## If collection fails
 

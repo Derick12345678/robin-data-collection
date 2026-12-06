@@ -1,6 +1,6 @@
 # Collection limits
 
-`config/queries.json` version 1.4 retains the approved numeric caps and makes retry
+`config/queries.json` version 1.5 retains the approved numeric caps and makes retry
 and timeout accounting explicit. Inspect/validate the policy without any network:
 
 ```bash
@@ -35,7 +35,11 @@ The search cap applies after upstream engine retrieval and filtering.
 
 ## Conditional page collection
 Only retained search-result URLs may be read. Title/snippet evidence comes first;
-a missing snippet or absent category keywords triggers a bounded page read.
+a missing snippet or missing claim-supported category evidence triggers a bounded
+page read. Results are ranked for inspection by explicit claim/data-listing
+context before category-related, unknown, and directory/service results. Ties
+keep their original order. Rank/reason are exported; every retained result stays
+in the CSV, including low-priority and unfetched pages.
 Pages are visited sequentially through Tor with no link following, redirects,
 logins, attachment downloads, or recursive crawling. The study preset selects
 one query per category and allows 120 attempts across 12 queries.

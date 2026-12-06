@@ -33,7 +33,7 @@ async def run(request):
         package = directory / "robin_collect"
         package.mkdir()
         for filename, source in request["modules"].items():
-            if filename not in {"__init__.py","normalize.py","sanitize.py","observations.py","limits.py","taxonomy.py","evidence.py","diagnostics.py"}:
+            if filename not in {"__init__.py","normalize.py","sanitize.py","observations.py","limits.py","taxonomy.py","evidence.py","diagnostics.py","relevance.py"}:
                 raise ValueError("Unexpected module")
             (package / filename).write_text(source)
         sys.path.insert(0, str(directory))

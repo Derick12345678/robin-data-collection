@@ -338,8 +338,13 @@ def write_artifacts(root,store,run_id):
             'title':private.get('title',''),'evidence_excerpt':private.get('excerpt',''),
             'evidence_basis':record.get('evidence_basis','search_title'),
             'page_fetch_status':record.get('page_fetch_status','not_attempted'),
+            'fetch_priority_reason':record.get('fetch_priority_reason','not_ranked'),
+            'page_fetch_rank':record.get('page_fetch_rank',0),
             'evidence_truncated':str(record.get('evidence_truncated',False)).lower(),
             'information_categories':';'.join(labels),
+            'mentioned_information_categories':';'.join(record.get('mentioned_information_categories',record.get('information_categories',[]))),
+            'claim_context':record.get('claim_context','legacy_unassessed'),
+            'category_evidence_basis':record.get('category_evidence_basis','legacy_unassessed'),
             'category_label_origin':record['category_label_origin'],
             'source_type':record['effective_source_type'],
             'source_type_hint':record.get('source_type_hint','unknown'),
@@ -354,13 +359,17 @@ def write_artifacts(root,store,run_id):
         })
     fields=['run_id','observation_id','source_id','source_url','query_ids','collected_at_utc',
             'title','evidence_excerpt','evidence_basis','page_fetch_status','evidence_truncated',
-            'information_categories','category_label_origin','source_type','source_type_hint',
+            'fetch_priority_reason','page_fetch_rank','information_categories','mentioned_information_categories',
+            'claim_context','category_evidence_basis','category_label_origin','source_type','source_type_hint',
             'classification_explanation','classification_confidence','relevance_decision',
             'relevance_reason','review_status','included_in_metrics','duplicate_candidate','privacy_status']
     csv_directory=Path(root)/'outputs/csv'
     _publish_artifacts(csv_directory,{run_id+'.csv':_csv_text(fields,csv_rows)})
     evidence_count=sum(bool(row['evidence_excerpt']) for row in csv_rows)
-    readiness='ready_for_review' if evidence_count else 'insufficient_evidence'
+    relevant_evidence_count=sum(bool(row['evidence_excerpt'] and row['information_categories']) and
+                                (row['category_evidence_basis'] in {'description','title_and_description'} or row['category_label_origin']=='human_review') and
+                                row['relevance_decision'] in {'candidate','needs_review'} for row in csv_rows)
+    readiness='ready_for_review' if relevant_evidence_count else 'insufficient_relevant_evidence' if evidence_count else 'insufficient_evidence'
     failed_queries=[{'query_id':q['query_id'],'state':q['state'],'code':q['error_code'],
                      'diagnostics':q['report'].get('diagnostics',[])} for q in manifest['queries']
                     if q['state'] not in {'completed','no_results'}]
@@ -371,4 +380,5 @@ def write_artifacts(root,store,run_id):
     return {'run_id':run_id,'status':manifest['status'],'output_directory':str(directory),
             'csv_file':str(csv_directory/(run_id+'.csv')),'csv_rows':len(csv_rows),
             'rows_with_excerpts':evidence_count,'page_fetch_attempts':manifest['page_fetch_attempts'],
+            'rows_with_relevant_evidence':relevant_evidence_count,
             'data_readiness':readiness,'failed_queries':failed_queries,'capture_warnings':capture_warnings,**quality}

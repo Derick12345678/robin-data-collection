@@ -91,7 +91,7 @@ class ObservationCategoryTests(unittest.TestCase):
         self.assertEqual(one['observation_id'], two['observation_id'])
         self.assertEqual(one['information_categories'], ['emails', 'passwords'])
         self.assertEqual(one['information_categories'], two['information_categories'])
-        self.assertEqual(one['classification_basis'], 'keyword_mentions')
+        self.assertEqual(one['classification_basis'], 'contextual_mentions')
         self.assertEqual(one['source_type'], 'unknown')
         self.assertNotIn('Email addresses', one['title_sanitized'])
         validate_observation(one, 'q001')
@@ -118,6 +118,20 @@ class ObservationCategoryTests(unittest.TestCase):
             row[field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
                 validate_observation(row, 'q001')
+
+    def test_v4_snapshot_preserves_legacy_labels_without_contextual_relabeling(self):
+        row = self.row()
+        row['policy_version'] = 'sensitive-information-4-private-evidence'
+        row['classification_basis'] = 'keyword_mentions'
+        for field in ['mentioned_information_categories', 'claim_context',
+                      'category_evidence_basis', 'fetch_priority_reason',
+                      'page_fetch_rank', 'classification_explanation']:
+            row.pop(field)
+        restored = validate_observation(row, 'q001')
+        self.assertEqual(restored['information_categories'], ['emails', 'passwords'])
+        self.assertEqual(restored['classification_basis'], 'keyword_mentions')
+        self.assertEqual(restored['claim_context'], 'legacy_unassessed')
+        self.assertEqual(restored['category_evidence_basis'], 'legacy_unassessed')
 
 
 if __name__ == '__main__':
