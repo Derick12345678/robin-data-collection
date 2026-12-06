@@ -35,6 +35,9 @@ def allowed_page_url(url):
 class DescriptionParser(HTMLParser):
     """Keep prose, omitting scripts, navigation, forms, tables and sample blocks."""
     SKIP = {'script', 'style', 'noscript', 'nav', 'header', 'footer', 'form', 'table', 'pre', 'code', 'template'}
+    BLOCK = {'p', 'div', 'br', 'hr', 'li', 'ul', 'ol', 'dl', 'dt', 'dd',
+             'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'article', 'section',
+             'main', 'aside', 'blockquote', 'figure', 'figcaption'}
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -43,19 +46,33 @@ class DescriptionParser(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag in self.SKIP:
+            if not self.stack:
+                self.parts.append('\n')
             self.stack.append(tag)
-        if tag in {'p', 'div', 'br', 'li', 'h1', 'h2', 'h3', 'article'} and not self.stack:
+        if tag in self.BLOCK and not self.stack:
             self.parts.append('\n')
 
     def handle_endtag(self, tag):
-        if tag in self.stack:
-            self.stack = self.stack[:self.stack.index(tag)]
-        if not self.stack:
+        if self.stack:
+            if tag in self.stack:
+                # Closing an inner table/nav must not expose the rest of its
+                # outer excluded block. Malformed nesting unwinds only to the
+                # innermost matching opening tag.
+                index = len(self.stack) - 1 - self.stack[::-1].index(tag)
+                self.stack = self.stack[:index]
+                if not self.stack:
+                    self.parts.append('\n')
+            return
+        # Inline emphasis and links stay inside their surrounding sentence.
+        # Splitting on </strong>, for example, can separate a category from
+        # "was leaked" or from the denial that qualifies that claim.
+        if tag in self.BLOCK:
             self.parts.append('\n')
 
     def handle_data(self, data):
         if not self.stack:
-            self.parts.append(data)
+            # HTML source indentation is whitespace, not a paragraph boundary.
+            self.parts.append(re.sub(r'\s+', ' ', data))
 
 
 def redact_excerpt(text, entities=None, limit=MAX_EXCERPT):
@@ -205,10 +222,21 @@ def capture_with_evidence(rows, query_id, key, start, entities, lookback, limits
             continue
         working.append(candidate)
     attempts = 0
-    ranked = sorted(enumerate(working), key=lambda item: (page_priority(item[1])[0], item[0]))
-    for rank, (_, row) in enumerate(ranked, 1):
+    host_visits = {}
+    ranked = []
+    for index, row in enumerate(working):
+        priority, reason = page_priority(row)
+        host = urlsplit(row.get('link') or row.get('url') or '').hostname
+        host_key = (priority, host)
+        visit = host_visits.get(host_key, 0)
+        host_visits[host_key] = visit + 1
+        row['fetch_priority_reason'] = reason
+        ranked.append((priority, visit, index, row))
+    # Preserve relevance tiers; within each tier, inspect one URL per host
+    # before spending another slot on that host. Never drop retained results.
+    ranked.sort(key=lambda item: item[:3])
+    for rank, (_, _, _, row) in enumerate(ranked, 1):
         row['page_fetch_rank'] = rank
-        row['fetch_priority_reason'] = page_priority(row)[1]
 
     def save():
         records, invalid = capture_observations(working, query_id, key, start, entities, lookback)
@@ -217,8 +245,8 @@ def capture_with_evidence(rows, query_id, key, start, entities, lookback, limits
     save()
     # Only dispatch order changes; checkpoints retain every result in its
     # original order, including low-priority and budget-exhausted rows.
-    for _, row in ranked:
-        url = row.get('link', '')
+    for _, _, _, row in ranked:
+        url = row.get('link') or row.get('url') or ''
         assessment = assess_relevance(row.get('title', ''), row.get('snippet', ''))
         if not allowed_page_url(url):
             row['page_fetch_status'] = 'blocked_url'

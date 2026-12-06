@@ -319,6 +319,7 @@ def write_artifacts(root,store,run_id):
     }
     _publish_artifacts(directory,artifacts)
     evidence=store.evidence(run_id)
+    query_provenance=store.query_provenance(run_id)
     urls={item['source_id']:item['source_url'] or '' for item in locations}
     latest={}
     for record in records:
@@ -329,11 +330,14 @@ def write_artifacts(root,store,run_id):
     for record in sorted(latest.values(),key=lambda r:r['source_pseudonym']):
         private=evidence.get(record['observation_id'],{})
         matches=[r for r in records if r['source_pseudonym']==record['source_pseudonym']]
+        matching_query_ids=sorted({q for r in matches for q in r['query_ids']})
         labels=record['effective_information_categories']
         csv_rows.append({
             'run_id':run_id,'observation_id':record['observation_id'],'source_id':record['source_pseudonym'],
             'source_url':urls[record['source_pseudonym']],
-            'query_ids':';'.join(sorted({q for r in matches for q in r['query_ids']})),
+            'query_ids':';'.join(matching_query_ids),
+            'query_context':json.dumps([query_provenance.get(q, {'query_id':q,'text':None,'family':None})
+                                        for q in matching_query_ids], ensure_ascii=False),
             'collected_at_utc':record['last_collected_in_run_at_utc'],
             'title':private.get('title',''),'evidence_excerpt':private.get('excerpt',''),
             'evidence_basis':record.get('evidence_basis','search_title'),
@@ -357,7 +361,7 @@ def write_artifacts(root,store,run_id):
             'duplicate_candidate':str(bool(record['near_duplicate_candidates'] or record['cross_source_duplicate_candidate'])).lower(),
             'privacy_status':'private_redacted_requires_review',
         })
-    fields=['run_id','observation_id','source_id','source_url','query_ids','collected_at_utc',
+    fields=['run_id','observation_id','source_id','source_url','query_ids','query_context','collected_at_utc',
             'title','evidence_excerpt','evidence_basis','page_fetch_status','evidence_truncated',
             'fetch_priority_reason','page_fetch_rank','information_categories','mentioned_information_categories',
             'claim_context','category_evidence_basis','category_label_origin','source_type','source_type_hint',

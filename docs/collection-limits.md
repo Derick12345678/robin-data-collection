@@ -37,8 +37,10 @@ The search cap applies after upstream engine retrieval and filtering.
 Only retained search-result URLs may be read. Title/snippet evidence comes first;
 a missing snippet or missing claim-supported category evidence triggers a bounded
 page read. Results are ranked for inspection by explicit claim/data-listing
-context before category-related, unknown, and directory/service results. Ties
-keep their original order. Rank/reason are exported; every retained result stays
+context before category-related, unknown, and directory/service results. Within
+each priority group, one URL per hostname is considered before a second URL
+from that hostname. These rounds preserve original result order and do not move
+weaker matches ahead of explicit claims. Rank/reason are exported; every retained result stays
 in the CSV, including low-priority and unfetched pages.
 Pages are visited sequentially through Tor with no link following, redirects,
 logins, attachment downloads, or recursive crawling. The study preset selects

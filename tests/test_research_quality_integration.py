@@ -149,3 +149,22 @@ class RealMCPResearchQualityTests(unittest.TestCase):
         self.assertEqual(record['information_categories'], ['emails', 'passwords'])
         self.assertEqual(record['relevance_decision'], 'candidate')
         self.assertNotIn('Support team', record['private_evidence']['excerpt'])
+
+    def test_real_protocol_preserves_inline_claim_and_denial_context(self):
+        bodies = [
+            ('Customer <a href="/info">email addresses</a> and '
+             '<strong>passwords</strong> were leaked.', 'candidate'),
+            ('Customer email addresses and <strong>passwords</strong> '
+             'were <em>not</em> leaked.', 'needs_review'),
+        ]
+        for body, decision in bodies:
+            with self.subTest(decision=decision), patch.object(
+                    mcp_fixtures, 'SERVER_SOURCE', self.source_with_description(body)):
+                result = self.run_capture(['Incident announcement'])
+            record = result['observations'][0]
+            self.assertEqual(record['information_categories'], ['emails', 'passwords'])
+            self.assertEqual(record['category_evidence_basis'], 'description')
+            self.assertEqual(record['relevance_decision'], decision)
+            self.assertIn('were', record['private_evidence']['excerpt'])
+            if decision == 'needs_review':
+                self.assertIn('not', record['private_evidence']['excerpt'])

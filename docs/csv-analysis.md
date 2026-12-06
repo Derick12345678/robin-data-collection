@@ -23,6 +23,7 @@ number found, reviewed, rejected, and unavailable.
 | `run_id`, `observation_id`, `source_id` | IDs for the run, captured version, and source URL |
 | `source_url` | Private source link; not proof of authenticity |
 | `query_ids` | All matching queries in this run, separated by `;` |
+| `query_context` | JSON array of `{query_id, text, family}` from the run's frozen search configuration, ordered like `query_ids`. Missing legacy metadata is `null`. Search family is not a finding label |
 | `collected_at_utc` | Latest capture time in this run; not the breach date |
 | `title` | Redacted search title; blank for older runs without saved evidence |
 | `evidence_excerpt` | Up to 1,200 characters of redacted page/snippet prose |
@@ -48,6 +49,11 @@ One row is the latest captured observation per URL in this run, not one victim,
 incident, host, or stolen record. If simultaneous versions conflict, the CSV
 chooses one deterministically for inspection but excludes the page from metrics.
 Do not concatenate batches and count repeated source IDs as independent findings.
+
+`query_context` preserves the queries that actually produced the row, even after
+the registry changes. It is saved privately for new runs; re-exporting an older
+run cannot recover query text that was never saved. Parse the cell with
+`json.loads()` when you need the query metadata in Python.
 
 ```python
 import pandas as pd
@@ -84,7 +90,9 @@ review. It can still miss or misread natural language; human review is required.
 
 The bounded page-read budget goes first to explicit claims and possible data
 listings, then category-related/unknown results, then generic directories and
-services. All retained search results stay in the CSV, including exclusions and
+services. Within each priority tier, page reads visit each hostname once before
+returning for another result from that host, preserving result order within each round.
+All retained search results stay in the CSV, including exclusions and
 unfetched pages. Selection does not follow links or search beyond the returned
 result cap. Rank and reason make this sampling choice visible.
 
