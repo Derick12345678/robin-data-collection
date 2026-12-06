@@ -1,9 +1,10 @@
-"""Durable collection state. Only allowlisted structured observations are stored."""
+"""Durable structured observations plus a separate private source URL mapping."""
 from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
 from .observations import pseudonym, POLICY_VERSION, validate_outcome
+from .taxonomy import SOURCE_TYPES, CONFIDENCE_LEVELS, validate_categories
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
@@ -32,6 +33,9 @@ CREATE TABLE IF NOT EXISTS source_observations (
  safe_json TEXT NOT NULL, first_collected TEXT NOT NULL,last_collected TEXT NOT NULL,
  change_review TEXT NOT NULL DEFAULT 'none'
 );
+CREATE TABLE IF NOT EXISTS source_locations (
+ source_id TEXT PRIMARY KEY, source_url TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS observation_matches (
  run_id TEXT NOT NULL, query_id TEXT NOT NULL, observation_id TEXT NOT NULL REFERENCES source_observations,
  collected_at TEXT NOT NULL, safe_json TEXT NOT NULL, PRIMARY KEY(run_id,query_id,observation_id),
@@ -48,6 +52,10 @@ CREATE TABLE IF NOT EXISTS collection_review_events (
  run_id TEXT NOT NULL REFERENCES collection_runs,
  observation_id TEXT NOT NULL REFERENCES source_observations,
  decision TEXT NOT NULL,reason TEXT NOT NULL,reviewer TEXT NOT NULL,reviewed_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS collection_health (
+ run_id TEXT PRIMARY KEY REFERENCES collection_runs,
+ status TEXT NOT NULL, code TEXT NOT NULL, exit_code INTEGER NOT NULL
 );
 """
 
@@ -67,6 +75,11 @@ class CollectionStore:
             with self.db:
                 self.db.execute('ALTER TABLE observation_matches ADD COLUMN safe_json TEXT')
                 self.db.execute('UPDATE observation_matches SET safe_json=(SELECT safe_json FROM source_observations WHERE observation_id=observation_matches.observation_id)')
+        for table in ('collection_reviews', 'collection_review_events'):
+            columns={row[1] for row in self.db.execute('PRAGMA table_info('+table+')')}
+            for name in ('information_categories_json','source_type','classification_confidence'):
+                if name not in columns:
+                    self.db.execute('ALTER TABLE '+table+' ADD COLUMN '+name+' TEXT')
         fingerprint = pseudonym(key, "key-check", "collection-store")
         try:
             self.db.execute('BEGIN IMMEDIATE')
@@ -136,6 +149,12 @@ class CollectionStore:
             status = outcome['status'] if cleanup else 'uncertain'
             if status in {'completed', 'no_results'}:
                 for item in outcome['observations']:
+                    item = dict(item)
+                    source_url = item.pop('source_url')
+                    if pseudonym(self.key, 'source', source_url) != item['source_pseudonym']:
+                        raise ValueError('Source URL does not match source identity')
+                    self.db.execute('INSERT OR IGNORE INTO source_locations VALUES(?,?)',
+                        (item['source_pseudonym'], source_url))
                     prior = self.db.execute("SELECT 1 FROM source_observations WHERE source_id=? AND observation_id<>?", (item['source_pseudonym'], item['observation_id'])).fetchone()
                     if prior:
                         self.db.execute("UPDATE source_observations SET change_review='requires_review' WHERE source_id=?", (item['source_pseudonym'],))
@@ -162,6 +181,7 @@ class CollectionStore:
         for row in self.db.execute("SELECT o.*,(SELECT safe_json FROM observation_matches m WHERE m.run_id=? AND m.observation_id=o.observation_id ORDER BY collected_at LIMIT 1) AS run_json FROM source_observations o WHERE EXISTS(SELECT 1 FROM observation_matches m WHERE m.run_id=? AND m.observation_id=o.observation_id) ORDER BY o.observation_id", (run_id,run_id)):
             item=json.loads(row['run_json'])
             item['collected_at_utc']=self.db.execute('SELECT MIN(collected_at) FROM observation_matches WHERE run_id=? AND observation_id=?',(run_id,item['observation_id'])).fetchone()[0]
+            item['last_collected_in_run_at_utc']=self.db.execute('SELECT MAX(collected_at) FROM observation_matches WHERE run_id=? AND observation_id=?',(run_id,item['observation_id'])).fetchone()[0]
             item.update(first_collected_at_utc=row['first_collected'],last_collected_at_utc=row['last_collected'],change_review=row['change_review'])
             item['query_ids']=[x[0] for x in self.db.execute("SELECT DISTINCT query_id FROM observation_matches WHERE run_id=? AND observation_id=? ORDER BY query_id",(run_id,item['observation_id']))]
             item.pop('query_id',None)
@@ -178,11 +198,50 @@ class CollectionStore:
             item.pop('similarity_tokens')
             review=self.db.execute("SELECT * FROM collection_reviews WHERE run_id=? AND observation_id=?",(run_id,item['observation_id'])).fetchone()
             if review:
-                item['human_review']=dict(review)
+                item['human_review']=self._review_record(review)
                 item['review_status']='reviewed_pending_release'
-            item['review_history']=[dict(event) for event in self.db.execute('SELECT * FROM collection_review_events WHERE run_id=? AND observation_id=? ORDER BY event_id',(run_id,item['observation_id']))]
+            item['effective_relevance_decision']=review['decision'] if review else item['relevance_decision']
+            categories=review['information_categories_json'] if review else None
+            item['effective_information_categories']=json.loads(categories) if categories is not None else item.get('information_categories',[])
+            item['category_label_origin']='human_review' if categories is not None else 'automatic_hint' if item.get('information_categories') else 'unknown'
+            item['effective_source_type']=(review['source_type'] if review else None) or item.get('source_type','unknown')
+            item['effective_classification_confidence']=(review['classification_confidence'] if review else None) or 'unknown'
+            item['review_history']=[self._review_record(event) for event in self.db.execute('SELECT * FROM collection_review_events WHERE run_id=? AND observation_id=? ORDER BY event_id',(run_id,item['observation_id']))]
             result.append(item)
         return result
+
+    @staticmethod
+    def _review_record(row):
+        result=dict(row)
+        value=result.pop('information_categories_json')
+        result['information_categories']=json.loads(value) if value is not None else None
+        return result
+
+    def record_health(self, run_id, health):
+        """Persist only finite diagnosis fields; never raw provider or Docker text."""
+        statuses={'ready','degraded','ready_engines_unchecked','unavailable','starting','unknown'}
+        codes={'robin_ui_unavailable','tor_socks_unavailable','tor_bootstrapping',
+               'tor_bootstrap_unverified','mcp_unavailable','mcp_tools_missing','mcp_tor_unavailable',
+               'local_checks_passed','engine_probe_incomplete','all_engines_unavailable',
+               'some_engines_unavailable','all_checks_passed','timeout','command_unavailable',
+               'command_failed','docker_engine_unavailable','docker_cli_unavailable','robin_container_not_running',
+               'running_image_mismatch','diagnostic_configuration_or_response_invalid'}
+        status=health.get('status')
+        code=health.get('code')
+        exit_code=health.get('exit_code')
+        status=status if isinstance(status,str) and status in statuses else 'unknown'
+        code=code if isinstance(code,str) and code in codes else 'diagnostic_unavailable'
+        exit_code=exit_code if type(exit_code) is int and exit_code in {0,1} else 1
+        with self.db:
+            self.db.execute('INSERT OR REPLACE INTO collection_health VALUES(?,?,?,?)',(run_id,status,code,exit_code))
+
+    def source_locations(self, run_id):
+        """Only return locators associated with this run, including legacy gaps."""
+        return [dict(row) for row in self.db.execute(
+            'SELECT DISTINCT o.source_id,l.source_url FROM source_observations o '
+            'JOIN observation_matches m ON m.observation_id=o.observation_id '
+            'LEFT JOIN source_locations l ON l.source_id=o.source_id WHERE m.run_id=? '
+            'ORDER BY o.source_id', (run_id,))]
 
     def manifest(self, run_id):
         result=self.run(run_id)
@@ -195,18 +254,32 @@ class CollectionStore:
         for attempt in result['attempts']:attempt['report']=json.loads(attempt.pop('report_json') or '{}')
         result['page_fetch_attempts']=0
         result['raw_content_persisted']=False
+        result['source_urls_persisted']=any(row['source_url'] is not None for row in self.source_locations(run_id))
+        health=self.db.execute('SELECT status,code,exit_code FROM collection_health WHERE run_id=?',(run_id,)).fetchone()
+        result['health']=dict(health) if health else None
         result['record_count']=len(self.observations(run_id))
         result['dataset_approval']='not_approved'
         return result
 
-    def review(self, observation_id, decision, reason, reviewer, run_id):
+    def review(self, observation_id, decision, reason, reviewer, run_id, *, information_categories=None, source_type=None, classification_confidence=None):
         if decision not in {'candidate','rejected','needs_review'} or reason not in {'insufficient_context','unrelated','generic_advertising','out_of_date','disallowed_content','requires_source_review','consistent_with_scope'}:
             raise ValueError("Unsupported review decision/reason")
         if not reviewer.isascii() or not reviewer.replace('-','').replace('_','').isalnum() or len(reviewer)>40:
             raise ValueError("Use an opaque reviewer ID")
         if not self.db.execute('SELECT 1 FROM observation_matches WHERE run_id=? AND observation_id=?',(run_id,observation_id)).fetchone():
             raise ValueError('Observation is not part of this run')
+        if information_categories is not None:
+            information_categories=validate_categories(information_categories)
+        if source_type is not None and source_type not in SOURCE_TYPES:
+            raise ValueError('Unsupported source type')
+        if classification_confidence is not None and classification_confidence not in CONFIDENCE_LEVELS:
+            raise ValueError('Unsupported classification confidence')
         with self.db:
+            previous=self.db.execute('SELECT * FROM collection_reviews WHERE run_id=? AND observation_id=?',(run_id,observation_id)).fetchone()
+            categories=json.dumps(information_categories) if information_categories is not None else previous['information_categories_json'] if previous else None
+            source_type=source_type if source_type is not None else previous['source_type'] if previous else None
+            classification_confidence=classification_confidence if classification_confidence is not None else previous['classification_confidence'] if previous else None
             stamp=utc()
-            self.db.execute("INSERT INTO collection_review_events(run_id,observation_id,decision,reason,reviewer,reviewed_at) VALUES(?,?,?,?,?,?)",(run_id,observation_id,decision,reason,reviewer,stamp))
-            self.db.execute("INSERT OR REPLACE INTO collection_reviews VALUES(?,?,?,?,?,?)",(run_id,observation_id,decision,reason,reviewer,stamp))
+            values=(run_id,observation_id,decision,reason,reviewer,stamp,categories,source_type,classification_confidence)
+            self.db.execute('INSERT INTO collection_review_events(run_id,observation_id,decision,reason,reviewer,reviewed_at,information_categories_json,source_type,classification_confidence) VALUES(?,?,?,?,?,?,?,?,?)',values)
+            self.db.execute('INSERT OR REPLACE INTO collection_reviews(run_id,observation_id,decision,reason,reviewer,reviewed_at,information_categories_json,source_type,classification_confidence) VALUES(?,?,?,?,?,?,?,?,?)',values)

@@ -1,6 +1,6 @@
 # Collection limits
 
-`config/queries.json` version 1.2 retains the approved numeric caps and makes retry
+`config/queries.json` version 1.3 retains the approved numeric caps and makes retry
 and timeout accounting explicit. Inspect/validate the policy without any network:
 
 ```bash
@@ -22,8 +22,9 @@ A valid policy can still be disabled for collection; valid does not mean live-re
 | Page fetches per batch | 30 | Shared across all queries; exhausted budgets are not refunded |
 | Text characters per page | 10,000 | Retain at most this many Unicode code points |
 | Text bytes per page | 100,000 | Retain at most this many UTF-8 bytes without splitting a character |
-| Source request concurrency | 2 | Sequential MCP calls; search fan-out at most two workers |
-| Operation timeout | 90 seconds | Total after dispatch, including retries and backoff; also bounded by the collection window |
+| Source request concurrency | 4 | Sequential MCP calls; search fan-out at most four workers |
+| Operation timeout | 240 seconds | Total after dispatch, including retries and backoff; also bounded by the collection window |
+| Engine connect/read timeout | 20 / 30 seconds | Per-request waits inside the shared operation deadline |
 | Retries | 2 | At most three attempts, only for explicitly classified transient failures |
 | Retry backoff | 2, then 4 seconds | Exponential; maximum configured delay 10 seconds |
 
@@ -33,8 +34,8 @@ transfer size. At this character limit the byte cap is normally redundant, but b
 are checked. The result cap governs retained search entries; upstream Robin may
 receive more entries from engines before applying its return cap.
 
-The registry contains 15 queries, so enabling all would permit up to 300 retained
-search entries. The shared page-attempt budget remains 30. It does not become 150.
+The registry contains 51 queries, so enabling all would permit up to 1,020 retained
+search entries. The shared page-attempt budget remains 30. It does not grow with the number of enabled queries.
 A query can use its page budget on failed attempts and therefore return fewer than
 10 usable pages. Once a cap is reached, stop scheduling that kind of work and log
 the reason in the future run manifest. No automatic query pivots or recursive crawl.
@@ -101,3 +102,7 @@ Queries remain disabled and collection dates unset. Policy inspection and tests
 perform no live search, page retrieval, or model call. Model selection is still
 required before model-dependent filtering/refinement; this milestone configures no
 provider and makes no paid requests.
+
+The current policy includes explicit engine timeout fields. Validation requires
+the operation allowance to cover the pinned 16-engine worker waves plus setup.
+Legacy policies without those fields retain the historical 3s/5s behavior.

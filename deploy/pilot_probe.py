@@ -49,13 +49,16 @@ def search_status(text, stats):
     raise ValueError("Search status and coverage disagree")
 
 
-def server_source(stats_path, cap, aggregate_source, deadline_path=None):
+def server_source(stats_path, cap, aggregate_source, deadline_path=None, *, engine_timeout=(20, 30)):
+    if (not isinstance(engine_timeout, (tuple, list)) or len(engine_timeout) != 2
+            or any(type(value) is not int or not 1 <= value <= 90 for value in engine_timeout)):
+        raise ValueError("Invalid engine timeout")
     deadline_path = deadline_path or Path(stats_path).with_name("operation-deadline")
     return (
         "import anyio,json,os,signal,time,search,mcp_server; from pathlib import Path; from requests.adapters import HTTPAdapter\n"
         "signal.signal(signal.SIGALRM, lambda *_: os._exit(124))\n"
         "original=search.get_tor_session\n"
-        "search.ENGINE_TIMEOUT=(3,5)\n"
+        "search.ENGINE_TIMEOUT=" + repr(tuple(engine_timeout)) + "\n"
         "def session():\n"
         " s=original()\n"
         " s.mount('http://',HTTPAdapter(max_retries=0))\n"
@@ -94,11 +97,12 @@ async def run(request):
         policy = module.load_policy(policy_path)
         executor = module.LimitedExecutor(policy)
         # Adapter instrumentation writes only numeric coverage, never source material.
-        server_code = server_source(stats_path, policy.limits.results_per_query, request["aggregate_source"], deadline_path)
+        server_code = server_source(stats_path, policy.limits.results_per_query, request["aggregate_source"], deadline_path,
+            engine_timeout=(policy.limits.engine_connect_timeout_seconds, policy.limits.engine_read_timeout_seconds))
         params = StdioServerParameters(command=sys.executable, args=["-c", server_code], env=dict(os.environ))
         with open(os.devnull, "w") as errors:
             async with stdio_client(params, errlog=errors) as (reader, writer):
-                async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=95)) as session:
+                async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=policy.limits.timeout_seconds + 5)) as session:
                     await session.initialize()
                     tools = await session.list_tools()
                     if "robin_search" not in {tool.name for tool in tools.tools}:

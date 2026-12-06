@@ -30,13 +30,13 @@ this effective window and the base policy hash. This is one explicit command, no
 a schedule or authorization to run the entire registry.
 
 ## Bounds and cleanup
-The pilot calls `robin_search` once, with 20 results and two workers, through the
+The pilot calls `robin_search` once, with 20 results and four workers, through the
 shared `LimitedExecutor` guard. Page fetches are disabled. Per-engine connect/read
-waits are tightened to 3/5 seconds and HTTP retries are disabled in this isolated
-search process. These are stricter than the approved maximums and do not change
-the running UI's settings. Tight waits may reduce coverage on slow onion services.
+waits follow the configuration (20/30 seconds by default); HTTP retries are
+disabled in this isolated search process. These do not change the running UI's
+settings. The historical pilot used 3/5 seconds, which reduced slow-engine coverage.
 
-The dispatched operation has the approved 90-second deadline, shortened when the
+The dispatched operation has the configured 240-second default deadline, shortened when the
 collection window ends earlier. Immediately before the MCP search call, the client
 writes an absolute monotonic deadline shared with the server. Before starting source
 requests, the server arms a POSIX real-time watchdog for that deadline. On expiry,
@@ -44,7 +44,7 @@ it exits the entire server process (including blocking worker threads), bypassin
 MCP shutdown grace. An already expired deadline starts no source work. Successful
 source work disarms the watchdog before normal response/cleanup.
 
-The outer container budget remains 110 seconds for MCP initialization/reporting and
+The outer container budget is the operation limit plus 20 seconds (260 seconds by default) for MCP initialization/reporting and
 cleanup; it does not extend the source-request deadline. On every exit the parent
 force-removes the entire disposable container as a final cleanup boundary. Cleanup must be confirmed before a run is
 reported successful. A timeout is recorded as incomplete, with an unknown result

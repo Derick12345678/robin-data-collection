@@ -7,8 +7,9 @@ metadata-only release. It does not retrieve result pages, send model prompts,
 produce an approved dataset, or claim that an exposure is authentic.
 
 Untrusted titles/excerpts are transformed inside the disposable container before
-anything returns to the host. The output is strictly allowlisted. Provider keys,
-source free text, raw URLs, and remote exception messages are not persisted.
+anything returns to the host. The output is strictly allowlisted. Provider keys, original source text, and remote exception messages are not
+persisted. Normalized result URLs are retained in a separate private locator
+table and CSV, as requested for source review.
 
 ## Commands
 Run from the project directory:
@@ -40,10 +41,12 @@ enabled, reviewed short queries and explicit valid dates; no automatic query
 refinement or pivots occur. Query text is represented by HMACs in the manifest.
 
 ## Sanitization policy
-The default `structured_only` policy withholds every untrusted free-text field,
-including identifiers that regex or named-entity recognition might miss.
+The `structured_with_private_sources` policy withholds original titles and
+excerpts, including identifiers that regex or named-entity recognition might miss.
+Result URLs are an explicit exception and may themselves contain identifiers.
 
-- Source URLs become stable keyed source pseudonyms.
+- Source URLs receive stable keyed source pseudonyms; the normalized URL is also
+  stored in the separate `source_locations` table, never in observation text.
 - Original titles become keyed title markers, never partial redacted originals.
 - Excerpts, if available, become `[TEXT_WITHHELD]`.
 - Summaries, categories, decisions, and reasons come only from finite templates.
@@ -55,8 +58,10 @@ including identifiers that regex or named-entity recognition might miss.
 
 This provides strong data minimization, with reduced analytical detail. It is not
 a claim that every entity has been detected. No original title or source locator
-can be recovered from a review file. Ambiguous records need a separately approved
-source-context review workflow; changing a label cannot recreate missing evidence.
+can be recovered from the review JSONL. The separate `sources.private.csv` lets
+reviewers revisit discovered pages through their research browser. Source pages
+may change or disappear; a saved URL alone does not preserve historical evidence.
+Changing a label cannot recreate missing evidence.
 
 Optional private alias configuration: create `data/live/entities.json` with mode
 0600, mapping canonical organization names to aliases. See the entirely synthetic
@@ -68,9 +73,11 @@ Regex categories can identify some emails, phone-like strings, IPv4-like values,
 and labelled secrets. All other unstructured information is still withheld. This
 also covers unknown personal names, addresses, government/financial identifiers,
 source handles, and exposed sample records without attempting to retain them.
-There is no temporary raw-source storage to expire; container files hold only
-sanitized output and temporary configuration/key material and are removed on exit.
-Any future raw review store must implement the approved seven-day retention limit.
+Container files hold structured output, result URLs, and temporary configuration/key
+material and are removed on exit. The private database and source CSV retain URLs
+for the active study; remove those files and their backups when source review is
+complete. No automatic URL expiry is implemented. This locator retention is
+separate from any future seven-day raw page-content review store.
 
 ## Observation identity
 A source pseudonym uses the conservatively normalized full source URL, captured
@@ -98,7 +105,7 @@ charged attempts, safe per-attempt coverage, observations, matches, and review e
 A nonblocking OS lock prevents competing controllers from operating on this store.
 
 Attempts are committed before container creation. Retries never reset a query's
-90-second operation deadline or the collection window. Only a confirmed all-engine
+configured operation deadline (240 seconds by default) or the collection window. Only a confirmed all-engine
 outage is automatically retried, within the configured two-retry limit and shared
 backoff budget. Unknown errors, malformed responses, and timeouts are not blindly
 retried. Engine-level HTTP retries are disabled in the capture process.
@@ -122,7 +129,23 @@ Outputs under `outputs/live/<run-id>/` are ignored by Git:
   uncertain observations so exclusion decisions can be audited.
 - `manifest.json`: policy/image/version fingerprints, query/attempt states, engine
   counters, deadlines, cleanup evidence, and query pseudonyms.
-- `quality.json`: decision, missing-field, change, duplicate, and review counts.
+- `quality.json`: decision, missing-field, change, duplicate, review, and safe health fields.
+- `analysis.candidate.csv`: effective category/source-type/confidence labels per observation.
+- `analysis.metrics.json`: descriptive category and co-occurrence statistics from reviewed pages.
+- `sources.private.csv`: one row per normalized source URL, matching query IDs,
+  observation IDs, earliest run collection time, and effective review decisions.
+  This file is private (0600 in a 0700 run directory), excluded from Git, and is
+  not an anonymized deliverable. HTTP(S) URLs with embedded login credentials
+  are rejected; known tracking parameters and fragments are removed. Other path
+  and query values are retained to preserve source retracing. Sources that were
+  already discarded by upstream ranking, caps, deduplication, or invalid-locator
+  checks cannot be exported. No URL is visited by this export step.
+
+Existing databases acquire the private mapping table automatically. Older records
+without a mapping export a blank URL and `unavailable_legacy`; discarded URLs
+cannot be recovered. Start a new run after changing queries or the capture policy.
+Summary relevance counts and the private index use the latest human review when
+available, otherwise the automatic decision. Original decisions remain recorded.
 
 Record a metadata review with an opaque reviewer ID and finite reason code:
 
@@ -132,6 +155,8 @@ python3 scripts/collect.py review --run-id my-single-query-check \
   --reason requires_source_review --reviewer reviewer01
 ```
 
+See [quick start](quick-start.md) for `--categories`, `--source-type`, and
+`--confidence`. These manual fields are audited and feed the analysis exports.
 Decisions: `candidate`, `rejected`, `needs_review`. Supported reasons:
 `insufficient_context`, `unrelated`, `generic_advertising`, `out_of_date`,
 `disallowed_content`, `requires_source_review`, `consistent_with_scope`.
@@ -151,7 +176,9 @@ Synthetic tests cover privacy, separate-source identity, changes, duplicate flag
 retries/shared deadlines, interruption/resume, budget preservation, cleanup failure,
 locking, key/policy drift, immutable snapshots, and append-only review history.
 A network-disabled test through real MCP verified that raw synthetic source values
-never escaped capture and two sources remained distinct.
+never escaped capture and two sources remained distinct under the earlier policy.
+The newer private-source policy intentionally retains result URLs; synthetic
+regression tests cover their separation from report artifacts.
 
 The controlled live validation `live-validation-20261120-01` completed with one
 charged attempt and confirmed cleanup. Sixteen engines were queried: three returned

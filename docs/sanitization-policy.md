@@ -24,12 +24,18 @@ in a controlled review log; never treat renaming a CSV as evidence of review.
 Changing the key breaks cross-batch matching. Keep it out of Git and outputs. HMAC
 IDs are pseudonyms and should still be handled as potentially sensitive metadata.
 
-## Live structured-only policy
+## Live structured metadata with private source links
 
-The live adapter uses `organizational-exposure-1-structured-only`, described in
-[live collection](live-collection.md). It withholds all original free text and
-source locators, returns finite templates and keyed pseudonyms, and leaves unknown
-entities explicit. This is stronger minimization with less analytical detail; it
-is separate from the legacy baseline regex importer. Only known private aliases
-are resolved to organization pseudonyms. No NER completeness or approved-release
-claim is made. Raw-source persistence and final approved exports are disabled.
+The live adapter uses `sensitive-information-3-category-hints`, described in
+[live collection](live-collection.md). It withholds original titles and excerpts,
+returns finite templates and keyed pseudonyms, and leaves unknown entities explicit.
+It additionally saves normalized result URLs in a private `source_locations` table
+and `sources.private.csv`, so researchers can revisit findings. URLs are omitted
+from review JSONL, aggregate reports, logs, and public datasets. They can contain
+identifiers and must not be treated as anonymized content. Retain the private
+locator database/CSV only for the active study, then remove them and their backups;
+there is no automatic expiry. No page content is downloaded by this change.
+
+This is separate from the unchanged legacy baseline regex importer. Only known
+private aliases are resolved to organization pseudonyms. No NER completeness or
+approved-release claim is made. Final approved exports remain disabled.

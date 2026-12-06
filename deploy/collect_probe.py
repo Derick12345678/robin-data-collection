@@ -19,7 +19,7 @@ async def run(request):
         package = directory / "robin_collect"
         package.mkdir()
         for filename, source in request["modules"].items():
-            if filename not in {"__init__.py","normalize.py","sanitize.py","observations.py","limits.py"}:
+            if filename not in {"__init__.py","normalize.py","sanitize.py","observations.py","limits.py","taxonomy.py"}:
                 raise ValueError("Unexpected module")
             (package / filename).write_text(source)
         sys.path.insert(0, str(directory))
@@ -42,11 +42,12 @@ async def run(request):
         aggregate_source += " result=base_aggregate(outcome,cap)\n"
         aggregate_source += " records,invalid=capture_observations(outcome['results'][:cap]," + repr(query['id']) + ",Path(" + repr(str(key_path)) + ").read_text()," + repr(policy.start.isoformat()) + ",json.loads(Path(" + repr(str(entities_path)) + ").read_text())," + str(request['config']['scope']['collection_dates']['publication_lookback_days']) + ")\n"
         aggregate_source += " result.update(observations=records,invalid_locator_count=invalid)\n return result\n"
-        code = helpers['server_source'](stats_path, policy.limits.results_per_query, aggregate_source, deadline_path)
+        code = helpers['server_source'](stats_path, policy.limits.results_per_query, aggregate_source, deadline_path,
+            engine_timeout=(policy.limits.engine_connect_timeout_seconds, policy.limits.engine_read_timeout_seconds))
         params = StdioServerParameters(command=sys.executable,args=["-c",code],env={**os.environ,"PYTHONPATH":str(directory)})
         with open(os.devnull, "w") as errors:
             async with stdio_client(params, errlog=errors) as (reader,writer):
-                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=95)) as session:
+                async with ClientSession(reader,writer,read_timeout_seconds=timedelta(seconds=policy.limits.timeout_seconds + 5)) as session:
                     await session.initialize()
                     tools=await session.list_tools()
                     if not {'robin_search','robin_health'} <= {t.name for t in tools.tools}:

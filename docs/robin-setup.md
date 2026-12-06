@@ -94,8 +94,9 @@ approved scope before sending research material. Never paste API keys into GitHu
 The root `.env.example` is for the offline pipeline's HMAC key. It is separate
 from Robin's environment file and is not injected into the Robin container.
 
-Robin defaults are set to 2 workers, 20 results, 10 pages, and 10,000 characters
-per page. These defaults do **not** enforce conditional page collection, batch
+The UI environment template defaults to 2 workers, 20 results, 10 pages, and 10,000 characters
+per page. The collection scripts explicitly use the query policy (currently four
+workers and a 240-second operation budget). UI defaults do **not** enforce conditional page collection, batch
 limits, byte caps, date limits, retries, or all sanitization rules. The future
 adapter must enforce the approved `config/queries.json`. Queries stay disabled.
 
