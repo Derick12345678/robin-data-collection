@@ -1,6 +1,10 @@
-"""Resumable, structured-only collection orchestration with durable attempt budgets."""
+"""Resumable collection with structured metadata and private source links and durable attempt budgets."""
 from contextlib import contextmanager
 from dataclasses import asdict
+import csv
+import io
+import shutil
+import tempfile
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -9,10 +13,14 @@ import re
 import secrets
 import time
 import uuid
+from urllib.parse import urlsplit
 from .adapters import RobinMCPCollector
 from .collection_store import CollectionStore, utc
 from .limits import load_policy, PolicyError
-from .observations import validate_entities, pseudonym
+from .observations import validate_entities, pseudonym, POLICY_VERSION
+from .sanitize import csv_safe
+from .errors import CollectionError
+from .analysis import summarize
 
 
 def prepare(root):
@@ -29,9 +37,9 @@ def prepare(root):
 
 def load_key(root):
     path=Path(root)/'data/live/hmac.key'
-    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:raise RuntimeError('HMAC key requires private regular-file permissions')
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:raise CollectionError('key_unavailable')
     key=path.read_text().strip()
-    if len(key)<32:raise RuntimeError('Invalid HMAC key')
+    if len(key)<32:raise CollectionError('key_unavailable')
     return key
 
 
@@ -62,64 +70,106 @@ def plan(root,pilot=False):
     policy=load_policy(Path(root)/'config/queries.json')
     config=json.loads((Path(root)/'config/queries.json').read_text())
     if pilot:
-        chosen=next(q for q in config['queries'] if q['id']=='q001')
-        if len(chosen['text'].split())>5 or re.search(r'\b(?:AND|OR|NOT)\b',chosen['text']):raise PolicyError('Pilot query requires reviewed short refinement')
+        chosen=next((q for q in config['queries'] if q['id']=='q001'),None)
+        if chosen is None or len(chosen['text'].split())>5 or re.search(r'\b(?:AND|OR|NOT)\b',chosen['text']):raise CollectionError('invalid_query')
         ids=['q001']
     else:ids=sorted(policy.enabled_ids)
     for query in config['queries']:
         if query['id'] in ids and (len(query['text'].split())>5 or re.search(r'\b(?:AND|OR|NOT)\b',query['text'])):
-            raise PolicyError('Enabled queries require reviewed short refinements')
+            raise CollectionError('invalid_query')
     return {'mode':'single_query_pilot' if pilot else 'configured_batch','query_ids':ids,
         'base_config_sha256':policy.config_sha256,'limits':asdict(policy.limits),
         'main_registry_blockers':policy.blockers(),'network_activity':False,
-        'privacy_mode':'structured_only','dataset_approval':'not_approved'}
+        'privacy_mode':'structured_with_private_sources','dataset_approval':'not_approved'}
+
+
+def _effective_policy(config, start, end, ids):
+    config['scope']['collection_dates'].update(start_date_utc=start,end_date_utc=end)
+    for query in config['queries']:query['enabled']=query['id'] in ids
+    with tempfile.TemporaryDirectory() as tmp:
+        path=Path(tmp)/'policy.json'
+        path.write_text(json.dumps(config))
+        return load_policy(path)
+
+
+def _collector(root, collector, store=None, run_id=None):
+    if collector is not None:return collector
+    try:return RobinMCPCollector(root)
+    except RuntimeError:
+        if store is not None:
+            store.record_health(run_id,{'status':'unavailable','code':'docker_cli_unavailable','exit_code':1})
+            store.finish(run_id)
+            write_artifacts(root,store,run_id)
+        raise CollectionError('docker_cli_unavailable') from None
 
 
 def collect(root,run_id=None,pilot=False,resume=False,collector=None):
     root=Path(root)
     run_id=_run_id(run_id or 'collection-'+uuid.uuid4().hex)
-    directory=prepare(root)
+    database=root/'data/live/collection.sqlite'
+    if not resume:
+        # Validate configuration before creating a key, database, or run record.
+        policy=load_policy(root/'config/queries.json')
+        config=json.loads((root/'config/queries.json').read_text())
+        requested=plan(root,pilot)
+        ids=requested['query_ids']
+        if not ids:raise CollectionError('no_enabled_queries')
+        if not pilot and policy.blockers():raise CollectionError(policy.blockers()[0])
+        now=datetime.now(timezone.utc)
+        start=(policy.start or now).isoformat()
+        end=(policy.end or now+timedelta(hours=1)).isoformat()
+        effective=_effective_policy(config,start,end,ids)
+        if effective.blockers():raise CollectionError(effective.blockers()[0])
+        entities=entities_for(root)
+        image=json.loads((root/'deploy/robin.lock.json').read_text())['image']
+        collector=_collector(root,collector)
+        directory=prepare(root)
+    else:
+        if not database.is_file():raise CollectionError('run_not_found')
+        directory=database.parent
     key=load_key(root)
-    entities=entities_for(root)
-    entities_hash=pseudonym(key,'entities',json.dumps(entities,sort_keys=True))
-    policy=load_policy(root/'config/queries.json')
-    config=json.loads((root/'config/queries.json').read_text())
-    image=json.loads((root/'deploy/robin.lock.json').read_text())['image']
     with exclusive(directory/'collection.lock'):
-        store=CollectionStore(directory/'collection.sqlite',key)
+        store=CollectionStore(database,key)
         try:
             if resume:
-                metadata=store.run(run_id)
-                if metadata['config_hash']!=policy.config_sha256 or metadata['entities_hash']!=entities_hash or metadata['image']!=image:
-                    raise RuntimeError('Resume requires the original policy, entity registry, and image')
+                try:metadata=store.run(run_id)
+                except ValueError:raise CollectionError('run_not_found') from None
+                # Cleanup is safe even if queries or policy changed since interruption.
+                # Do it before reading the new config; no research request is made.
+                outstanding=store.inflight(run_id)
+                if outstanding:
+                    collector=_collector(root,collector,store,run_id)
+                    cleaned=True
+                    for attempt in outstanding:
+                        cleanup=collector.cleanup(attempt['container_name'])
+                        store.recover(run_id,attempt['query_id'],attempt['attempt'],cleanup)
+                        cleaned=cleaned and cleanup
+                    if not cleaned:
+                        store.finish(run_id)
+                        write_artifacts(root,store,run_id)
+                        raise CollectionError('cleanup_uncertain')
+                policy=load_policy(root/'config/queries.json')
+                config=json.loads((root/'config/queries.json').read_text())
+                entities=entities_for(root)
+                image=json.loads((root/'deploy/robin.lock.json').read_text())['image']
+                entities_hash=pseudonym(key,'entities',json.dumps(entities,sort_keys=True))
+                if metadata['config_hash']!=policy.config_sha256 or metadata['entities_hash']!=entities_hash or metadata['image']!=image or metadata['policy_version']!=POLICY_VERSION:
+                    raise CollectionError('run_configuration_changed')
                 start,end=metadata['window_start'],metadata['window_end']
                 ids=json.loads(metadata['query_ids'])
+                effective=_effective_policy(config,start,end,ids)
             else:
-                requested=plan(root,pilot)
-                ids=requested['query_ids']
-                if not ids:raise PolicyError('No enabled queries')
-                now=datetime.now(timezone.utc)
-                start=(policy.start or now).isoformat()
-                end=(policy.end or now+timedelta(hours=1)).isoformat()
-                if not pilot and policy.blockers():raise PolicyError('Configure enabled queries and collection dates')
+                entities_hash=pseudonym(key,'entities',json.dumps(entities,sort_keys=True))
                 queries=[q for q in config['queries'] if q['id'] in ids]
                 store.create_run(run_id,policy.config_sha256,entities_hash,start,end,queries,asdict(policy.limits),image)
-            config['scope']['collection_dates'].update(start_date_utc=start,end_date_utc=end)
-            for query in config['queries']:query['enabled']=query['id'] in ids
-            # Validate the effective pilot window with the same strict parser.
-            from tempfile import TemporaryDirectory
-            with TemporaryDirectory() as tmp:
-                effective_path=Path(tmp)/'policy.json';effective_path.write_text(json.dumps(config))
-                effective=load_policy(effective_path)
             # Completed queries can be exported/resumed even after the window closes.
             unfinished=[qid for qid in ids if store.query(run_id,qid)['state'] not in {'completed','no_results'}]
             if not unfinished:
                 return write_artifacts(root,store,run_id)
-            collector=collector or RobinMCPCollector(root)
-            for attempt in store.inflight(run_id):
-                cleanup=collector.cleanup(attempt['container_name'])
-                store.recover(run_id,attempt['query_id'],attempt['attempt'],cleanup)
-            if collector.health().get('exit_code')!=0:
+            collector=_collector(root,collector,store,run_id)
+            health=collector.health()
+            store.record_health(run_id,health)
+            if health.get('exit_code')!=0:
                 store.finish(run_id)
                 return write_artifacts(root,store,run_id)
             for query in config['queries']:
@@ -159,20 +209,107 @@ def collect(root,run_id=None,pilot=False,resume=False,collector=None):
         finally:store.close()
 
 
+def _csv_text(fields, rows):
+    stream=io.StringIO(newline='')
+    writer=csv.DictWriter(stream,fieldnames=fields)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({key:csv_safe(str(value)) for key,value in row.items()})
+    return stream.getvalue()
+
+
+def _publish_artifacts(directory, artifacts):
+    """Publish a complete generation; restore the previous directory on failure.
+
+    A process kill between directory renames leaves a private .previous directory.
+    The next export recovers it before retrying. Extra operator files are preserved.
+    """
+    directory.parent.mkdir(parents=True,exist_ok=True)
+    backup=directory.with_name('.'+directory.name+'.previous')
+    if directory.is_symlink() or backup.is_symlink():
+        raise CollectionError('storage_error')
+    if backup.exists():
+        if not directory.exists():backup.rename(directory)
+        else:shutil.rmtree(backup)
+    temporary=Path(tempfile.mkdtemp(prefix='.'+directory.name+'.stage-',dir=directory.parent))
+    try:
+        if directory.exists():
+            shutil.copytree(directory,temporary,dirs_exist_ok=True,symlinks=True)
+        temporary.chmod(0o700)
+        for name,content in artifacts.items():
+            target=temporary/name
+            if target.is_symlink():target.unlink()
+            descriptor=os.open(target,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
+            with os.fdopen(descriptor,'w',encoding='utf-8',newline='') as stream:
+                os.fchmod(stream.fileno(),0o600)
+                stream.write(content)
+        if directory.exists():directory.rename(backup)
+        try:temporary.rename(directory)
+        except BaseException:
+            if backup.exists():backup.rename(directory)
+            raise
+        if backup.exists():shutil.rmtree(backup)
+    finally:
+        if temporary.exists():shutil.rmtree(temporary)
+
+
 def write_artifacts(root,store,run_id):
     records=store.observations(run_id)
     manifest=store.manifest(run_id)
-    quality={'run_id':run_id,'record_count':len(records),'privacy_mode':'structured_only','dataset_approval':'not_approved',
-        'relevance_counts':{state:sum(r['relevance_decision']==state for r in records) for state in ['candidate','rejected','needs_review']},
+    locations=store.source_locations(run_id)
+    quality={'run_id':run_id,'record_count':len(records),'privacy_mode':'structured_with_private_sources','dataset_approval':'not_approved',
+        'relevance_counts':{state:sum(r['effective_relevance_decision']==state for r in records) for state in ['candidate','rejected','needs_review']},
+        'source_url_count':sum(row['source_url'] is not None for row in locations),
+        'source_urls_missing':sum(row['source_url'] is None for row in locations),
         'missing_snippets':sum(not r['snippet_available'] for r in records),
         'publication_dates_unknown':sum(r['publication_date_status']!='known' for r in records),
         'changed_source_candidates':sum(r['change_review']=='requires_review' for r in records),
         'near_duplicate_candidates':sum(bool(r['near_duplicate_candidates']) for r in records),
+        'human_category_review_count':sum(r['category_label_origin']=='human_review' for r in records),
+        'health':manifest.get('health'),
         'review_required':True,'approved_export_available':False}
     directory=Path(root)/'outputs/live'/run_id
-    directory.mkdir(parents=True,exist_ok=True,mode=0o700)
-    for name,content in [('observations.review.jsonl',''.join(json.dumps(r,sort_keys=True)+'\n' for r in records)),('manifest.json',json.dumps(manifest,indent=2)+'\n'),('quality.json',json.dumps(quality,indent=2)+'\n')]:
-        temporary=directory/(name+'.tmp')
-        temporary.write_text(content,encoding='utf-8')
-        temporary.replace(directory/name)
+    # Raw locators may contain identifiers. Keep them in the explicitly private index.
+    source_fields=['source_id','source_url','source_host','url_status','query_ids','observation_ids',
+                   'collected_at_utc','effective_relevance_decisions']
+    source_rows=[]
+    for location in locations:
+        matches=[r for r in records if r['source_pseudonym']==location['source_id']]
+        source_rows.append({
+            **location, 'source_url':location['source_url'] or '',
+            'source_host':urlsplit(location['source_url']).hostname if location['source_url'] else '',
+            'url_status':'retained' if location['source_url'] is not None else 'unavailable_legacy',
+            'query_ids':';'.join(sorted({qid for r in matches for qid in r['query_ids']})),
+            'observation_ids':';'.join(sorted(r['observation_id'] for r in matches)),
+            'collected_at_utc':min(r['collected_at_utc'] for r in matches),
+            'effective_relevance_decisions':';'.join(sorted({r['effective_relevance_decision'] for r in matches})),
+        })
+    analysis_fields=['observation_id','source_id','query_ids','collected_at_utc','last_collected_in_run_at_utc',
+                     'information_categories','category_label_origin','source_type',
+                     'classification_confidence','relevance_decision','review_status',
+                     'duplicate_candidate','change_review']
+    analysis_rows=[]
+    for record in records:
+        labels=record['effective_information_categories']
+        category_text=';'.join(labels) if labels else 'none_identified' if record['category_label_origin']=='human_review' else 'unknown'
+        analysis_rows.append({
+            'observation_id':record['observation_id'], 'source_id':record['source_pseudonym'],
+            'query_ids':';'.join(record['query_ids']), 'collected_at_utc':record['collected_at_utc'],
+            'last_collected_in_run_at_utc':record['last_collected_in_run_at_utc'],
+            'information_categories':category_text, 'category_label_origin':record['category_label_origin'],
+            'source_type':record['effective_source_type'],
+            'classification_confidence':record['effective_classification_confidence'],
+            'relevance_decision':record['effective_relevance_decision'], 'review_status':record['review_status'],
+            'duplicate_candidate':str(bool(record['near_duplicate_candidates'] or record['cross_source_duplicate_candidate'])).lower(),
+            'change_review':record['change_review'],
+        })
+    artifacts={
+        'observations.review.jsonl':''.join(json.dumps(r,sort_keys=True)+'\n' for r in records),
+        'manifest.json':json.dumps(manifest,indent=2)+'\n',
+        'quality.json':json.dumps(quality,indent=2)+'\n',
+        'sources.private.csv':_csv_text(source_fields,source_rows),
+        'analysis.candidate.csv':_csv_text(analysis_fields,analysis_rows),
+        'analysis.metrics.json':json.dumps(summarize(records),indent=2)+'\n',
+    }
+    _publish_artifacts(directory,artifacts)
     return {'run_id':run_id,'status':manifest['status'],'output_directory':str(directory),**quality}

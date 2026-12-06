@@ -1,19 +1,19 @@
 {
-  "version": "1.2",
+  "version": "1.3",
   "status": "approved",
-  "research_domain": "Dark-web claims of organizational data exposure",
+  "research_domain": "Dark-web mentions and advertisements of personal and corporate information",
   "scope": {
     "research_questions": [
-      "What types of organizational data exposure are advertised or discussed?",
-      "Which sectors and broad geographic regions are mentioned?",
-      "What evidence do sources claim to offer, without collecting exposed records?",
-      "Which claims recur across sources and which materially change over time?"
+      "Which categories of potentially exposed personal and corporate information are mentioned in sampled search results?",
+      "How often do information categories co-occur in manually reviewed findings?",
+      "Which source types advertise or discuss these categories?",
+      "What potential security impacts are associated with the advertised categories?"
     ],
     "claim_handling": "Treat source statements as unverified claims; do not infer breach authenticity or dark-web prevalence.",
     "include": [
-      "Explicit claims of an organizational breach or exposed organizational dataset.",
-      "Advertisements claiming sale or distribution of organizational information.",
-      "Related discussion with enough context to classify the alleged exposure."
+      "Explicit mentions or advertisements of potentially exposed personal or corporate information.",
+      "Advertisements claiming sale or distribution of personal or organizational information.",
+      "Related discussion with enough context to classify the advertised information."
     ],
     "exclude": [
       "Generic advertising, unrelated discussion, and claims too vague to classify.",
@@ -22,12 +22,23 @@
       "Sources requiring account creation, payment, or interaction with source operators."
     ],
     "rejection_reasons": [
-      "unrelated", "generic_advertising", "insufficient_context", "duplicate_observation",
-      "out_of_date", "unsupported_language", "disallowed_content", "access_requires_interaction"
+      "unrelated",
+      "generic_advertising",
+      "insufficient_context",
+      "duplicate_observation",
+      "out_of_date",
+      "unsupported_language",
+      "disallowed_content",
+      "access_requires_interaction"
     ],
-    "languages": ["en"],
+    "languages": [
+      "en"
+    ],
     "source_types": [
-      "forum_post", "marketplace_listing", "leak_site_announcement", "related_discussion"
+      "forum_post",
+      "marketplace_listing",
+      "leak_site_announcement",
+      "related_discussion"
     ],
     "source_access": "Text-based results and accessible pages discoverable through Robin.",
     "collection_dates": {
@@ -47,7 +58,14 @@
       "direct_result_page_only": true,
       "recursive_crawling": false,
       "allowed_content": "plain_text_extracted_from_text_or_html",
-      "excluded_content": ["attachments", "images", "archives", "linked_datasets", "sample_records", "credentials"],
+      "excluded_content": [
+        "attachments",
+        "images",
+        "archives",
+        "linked_datasets",
+        "sample_records",
+        "credentials"
+      ],
       "truncation_policy": "Mark truncated content explicitly; do not infer that missing text was absent from the source."
     },
     "observation": {
@@ -62,7 +80,8 @@
       "Documents discoverable claims and their evolution; does not verify breaches or exposed-data authenticity.",
       "English-only queries and unavailable sources limit coverage.",
       "Search results are not a representative sample of the entire dark web."
-    ]
+    ],
+    "sampling_policy": "Use a frozen, balanced subset of query families; report results by query family and never infer dark-web prevalence. Query family is not a finding label."
   },
   "limits": {
     "results_per_query": 20,
@@ -70,8 +89,10 @@
     "pages_per_batch": 30,
     "page_characters": 10000,
     "page_text_bytes": 100000,
-    "concurrency": 2,
-    "timeout_seconds": 90,
+    "concurrency": 4,
+    "timeout_seconds": 240,
+    "engine_connect_timeout_seconds": 20,
+    "engine_read_timeout_seconds": 30,
     "max_retries": 2,
     "retry_backoff_initial_seconds": 2,
     "retry_backoff_max_seconds": 10,
@@ -80,33 +101,75 @@
     "limit_policy": "Enforce every applicable limit; stop extracted text at whichever byte or character cap is reached first."
   },
   "sanitization": {
-    "policy_version": "organizational-exposure-1",
-    "implementation_status": "Proposed requirements; the current baseline sanitizer does not enforce all of these rules.",
-    "apply_to": ["titles", "snippets", "page_text", "urls", "query_text", "logs"],
+    "policy_version": "sensitive-information-3-category-hints",
+    "implementation_status": "Live collection withholds original text and stores normalized source URLs in a separate private mapping and private CSV.",
+    "apply_to": [
+      "titles",
+      "snippets",
+      "page_text",
+      "urls",
+      "query_text",
+      "logs"
+    ],
     "remove": [
-      "personal_names", "personal_email_addresses", "phone_numbers", "precise_residential_addresses",
-      "government_identifiers", "financial_account_details", "credentials", "tokens", "other_secrets",
+      "personal_names",
+      "personal_email_addresses",
+      "phone_numbers",
+      "precise_residential_addresses",
+      "government_identifiers",
+      "financial_account_details",
+      "credentials",
+      "tokens",
+      "other_secrets",
       "exposed_personal_records"
     ],
-    "pseudonymize": ["organization_names", "source_handles", "source_locations"],
+    "pseudonymize": [
+      "organization_names",
+      "source_handles",
+      "source_locations"
+    ],
     "pseudonym_method": "keyed_hmac",
     "key_storage": "Store separately from source control, datasets, and logs; reuse the key for authorized longitudinal matching.",
-    "retain": ["sector", "country_or_broad_region", "source_category", "claimed_exposure_type"],
-    "raw_urls": "Default to no persistence. If retracing is necessary, use restricted provenance storage with the same retention limit as raw content.",
+    "retain": [
+      "sector",
+      "country_or_broad_region",
+      "source_category",
+      "claimed_exposure_type"
+    ],
+    "raw_urls": "Retain normalized HTTP(S) result URLs locally in source_locations and sources.private.csv for team review; omit them from review JSONL and aggregate reports. No automatic source visits.",
     "export_source_details": "Export a source pseudonym; include a sanitized URL only if necessary and reviewed for residual identifiers.",
     "unsanitized_retention_days": 7,
     "retention_clock": "collection_time",
     "unsanitized_storage": "Restricted temporary storage only; delete no later than seven days after collection.",
     "spreadsheet_formula_defense": true,
     "record_redaction_categories": true,
-    "review": "Review relevance, near duplicates, and residual sensitive information before distributing the dataset."
+    "review": "Review relevance, near duplicates, and residual sensitive information before distributing the dataset.",
+    "source_url_retention": "Retain for the active study; delete the private database, locator exports, and their backups when source review is complete. No automatic expiry is implemented."
   },
   "dataset": {
     "proposed_fields": [
-      "observation_id", "source_pseudonym", "source_type", "title_sanitized", "summary_sanitized",
-      "research_category", "organization_pseudonym", "sector", "broad_geography", "claimed_exposure_type",
-      "source_claimed_publication_date", "first_collected_at_utc", "last_collected_at_utc", "query_ids",
-      "run_id", "duplicate_group_id", "incident_group_id", "truncated", "redaction_categories"
+      "observation_id",
+      "source_pseudonym",
+      "source_type",
+      "title_sanitized",
+      "summary_sanitized",
+      "research_category",
+      "organization_pseudonym",
+      "sector",
+      "broad_geography",
+      "claimed_exposure_type",
+      "source_claimed_publication_date",
+      "first_collected_at_utc",
+      "last_collected_at_utc",
+      "query_ids",
+      "run_id",
+      "duplicate_group_id",
+      "incident_group_id",
+      "truncated",
+      "redaction_categories",
+      "source_url",
+      "information_categories",
+      "classification_confidence"
     ],
     "schema_status": "Proposed analytical fields; this configuration does not change the implemented CSV schema."
   },
@@ -115,23 +178,59 @@
     "freeze_policy": "Freeze reviewed queries and settings for the pilot; version subsequent changes.",
     "review_example": "An announcement claiming an organizational database exposure can qualify; a generic marketplace advertisement without a specific exposure claim does not.",
     "expected_effect": "Retrieve claim-level metadata and summaries while excluding exposed records and downloads.",
-    "enablement": "Scope and queries approved by the project owner on 2026-11-20. Queries remain disabled until the live collection adapter is complete and collection dates are set."
+    "enablement": "Query variety and private source retention updated at the project owner request on 2026-12-06. Queries remain disabled until a batch is selected and collection dates are set."
   },
   "queries": [
-    {"id": "q001", "text": "organizational data breach announcement", "category": "breach_claim", "language": "en", "enabled": false},
-    {"id": "q002", "text": "company database exposure claim", "category": "exposure_claim", "language": "en", "enabled": false},
-    {"id": "q003", "text": "corporate data leak announcement", "category": "exposure_claim", "language": "en", "enabled": false},
-    {"id": "q004", "text": "organization stolen data sale announcement", "category": "sale_claim", "language": "en", "enabled": false},
-    {"id": "q005", "text": "business database sale listing", "category": "sale_claim", "language": "en", "enabled": false},
-    {"id": "q006", "text": "company data leak discussion", "category": "related_discussion", "language": "en", "enabled": false},
-    {"id": "q007", "text": "organizational breach claim update", "category": "claim_update", "language": "en", "enabled": false},
-    {"id": "q008", "text": "corporate data leak claim evidence description", "category": "claimed_evidence", "language": "en", "enabled": false},
-    {"id": "q009", "text": "healthcare organization data breach announcement", "category": "healthcare", "language": "en", "enabled": false},
-    {"id": "q010", "text": "financial services company data leak announcement", "category": "financial_services", "language": "en", "enabled": false},
-    {"id": "q011", "text": "education institution data exposure announcement", "category": "education", "language": "en", "enabled": false},
-    {"id": "q012", "text": "retail company database breach claim", "category": "retail", "language": "en", "enabled": false},
-    {"id": "q013", "text": "manufacturing company data leak claim", "category": "manufacturing", "language": "en", "enabled": false},
-    {"id": "q014", "text": "technology company data exposure claim", "category": "technology", "language": "en", "enabled": false},
-    {"id": "q015", "text": "public sector organization data breach announcement", "category": "public_sector", "language": "en", "enabled": false}
+    {"id": "q001", "text": "organizational data breach announcement", "category": "breach_claim", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q002", "text": "company database exposure claim", "category": "exposure_claim", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q003", "text": "corporate data leak announcement", "category": "exposure_claim", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q004", "text": "organizational stolen data sale", "category": "sale_claim", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q005", "text": "business database sale listing", "category": "sale_claim", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q006", "text": "company data leak discussion", "category": "related_discussion", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q007", "text": "organizational breach claim update", "category": "claim_update", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q008", "text": "corporate leak evidence description", "category": "claimed_evidence", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q009", "text": "healthcare organization breach announcement", "category": "healthcare", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q010", "text": "financial company data leak announcement", "category": "financial_services", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q011", "text": "education institution data exposure announcement", "category": "education", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q012", "text": "retail company database breach claim", "category": "retail", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q013", "text": "manufacturing company data leak announcement", "category": "manufacturing", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q014", "text": "technology company data exposure claim", "category": "technology", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q015", "text": "public sector data breach announcement", "category": "public_sector", "language": "en", "enabled": false, "family": "organizational_context"},
+    {"id": "q016", "text": "email address leak announcement", "category": "emails", "family": "emails", "language": "en", "enabled": false},
+    {"id": "q017", "text": "email database sale listing", "category": "emails", "family": "emails", "language": "en", "enabled": false},
+    {"id": "q018", "text": "exposed email addresses discussion", "category": "emails", "family": "emails", "language": "en", "enabled": false},
+    {"id": "q019", "text": "password leak announcement", "category": "passwords", "family": "passwords", "language": "en", "enabled": false},
+    {"id": "q020", "text": "stolen credentials sale listing", "category": "passwords", "family": "passwords", "language": "en", "enabled": false},
+    {"id": "q021", "text": "exposed login credentials discussion", "category": "passwords", "family": "passwords", "language": "en", "enabled": false},
+    {"id": "q022", "text": "payment card leak announcement", "category": "payment_cards", "family": "payment_cards", "language": "en", "enabled": false},
+    {"id": "q023", "text": "credit card data sale", "category": "payment_cards", "family": "payment_cards", "language": "en", "enabled": false},
+    {"id": "q024", "text": "stolen card details discussion", "category": "payment_cards", "family": "payment_cards", "language": "en", "enabled": false},
+    {"id": "q025", "text": "bank account data leak", "category": "banking", "family": "banking", "language": "en", "enabled": false},
+    {"id": "q026", "text": "banking records sale listing", "category": "banking", "family": "banking", "language": "en", "enabled": false},
+    {"id": "q027", "text": "exposed financial records discussion", "category": "banking", "family": "banking", "language": "en", "enabled": false},
+    {"id": "q028", "text": "passport data leak announcement", "category": "government_ids", "family": "government_ids", "language": "en", "enabled": false},
+    {"id": "q029", "text": "identity documents sale listing", "category": "government_ids", "family": "government_ids", "language": "en", "enabled": false},
+    {"id": "q030", "text": "national identification data exposure", "category": "government_ids", "family": "government_ids", "language": "en", "enabled": false},
+    {"id": "q031", "text": "patient records leak announcement", "category": "health_records", "family": "health_records", "language": "en", "enabled": false},
+    {"id": "q032", "text": "medical records sale listing", "category": "health_records", "family": "health_records", "language": "en", "enabled": false},
+    {"id": "q033", "text": "exposed health information discussion", "category": "health_records", "family": "health_records", "language": "en", "enabled": false},
+    {"id": "q034", "text": "phone number leak announcement", "category": "contact_details", "family": "contact_details", "language": "en", "enabled": false},
+    {"id": "q035", "text": "home address data sale", "category": "contact_details", "family": "contact_details", "language": "en", "enabled": false},
+    {"id": "q036", "text": "exposed contact details discussion", "category": "contact_details", "family": "contact_details", "language": "en", "enabled": false},
+    {"id": "q037", "text": "internal documents leak announcement", "category": "corporate_documents", "family": "corporate_documents", "language": "en", "enabled": false},
+    {"id": "q038", "text": "confidential company documents sale", "category": "corporate_documents", "family": "corporate_documents", "language": "en", "enabled": false},
+    {"id": "q039", "text": "exposed employee records discussion", "category": "corporate_documents", "family": "corporate_documents", "language": "en", "enabled": false},
+    {"id": "q040", "text": "source code leak announcement", "category": "source_code", "family": "source_code", "language": "en", "enabled": false},
+    {"id": "q041", "text": "proprietary source code sale", "category": "source_code", "family": "source_code", "language": "en", "enabled": false},
+    {"id": "q042", "text": "exposed software repository discussion", "category": "source_code", "family": "source_code", "language": "en", "enabled": false},
+    {"id": "q043", "text": "API key exposure announcement", "category": "api_secrets", "family": "api_secrets", "language": "en", "enabled": false},
+    {"id": "q044", "text": "access token leak discussion", "category": "api_secrets", "family": "api_secrets", "language": "en", "enabled": false},
+    {"id": "q045", "text": "cloud credentials sale listing", "category": "api_secrets", "family": "api_secrets", "language": "en", "enabled": false},
+    {"id": "q046", "text": "browsing history leak announcement", "category": "browsing_activity", "family": "browsing_activity", "language": "en", "enabled": false},
+    {"id": "q047", "text": "browser history data sale", "category": "browsing_activity", "family": "browsing_activity", "language": "en", "enabled": false},
+    {"id": "q048", "text": "exposed search history discussion", "category": "browsing_activity", "family": "browsing_activity", "language": "en", "enabled": false},
+    {"id": "q049", "text": "location data leak announcement", "category": "location_data", "family": "location_data", "language": "en", "enabled": false},
+    {"id": "q050", "text": "geolocation data sale listing", "category": "location_data", "family": "location_data", "language": "en", "enabled": false},
+    {"id": "q051", "text": "exposed GPS records discussion", "category": "location_data", "family": "location_data", "language": "en", "enabled": false}
   ]
 }

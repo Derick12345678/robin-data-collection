@@ -27,10 +27,21 @@ class PolicyTests(unittest.TestCase):
         summary = policy.summary()
         self.assertEqual(summary["limits"]["pages_per_batch"], 30)
         self.assertEqual(summary["max_attempts_per_operation"], 3)
-        self.assertEqual(summary["maximum_results_if_all_queries_enabled"], 300)
+        self.assertEqual(summary["maximum_results_if_all_queries_enabled"], 1020)
         self.assertIn("no_enabled_queries", summary["live_blockers"])
         self.assertIn("collection_dates_unset", summary["live_blockers"])
         self.assertFalse(summary["network_activity"])
+        self.assertEqual(summary["search_wave_budget_seconds"], 200)
+        self.assertGreaterEqual(summary["limits"]["timeout_seconds"], 220)
+
+    def test_query_families_are_balanced_and_fit_collector_limit(self):
+        queries=json.loads(CONFIG.read_text())['queries']
+        self.assertEqual(len({q['text'] for q in queries}),len(queries))
+        self.assertTrue(all(len(q['text'].split())<=5 for q in queries))
+        families={q['family'] for q in queries}-{'organizational_context'}
+        self.assertEqual(len(families),12)
+        for family in families:
+            self.assertEqual(sum(q['family']==family for q in queries),3)
 
     def test_invalid_limits_and_scope_are_rejected(self):
         original = json.loads(CONFIG.read_text())
@@ -40,6 +51,11 @@ class PolicyTests(unittest.TestCase):
             lambda d: d["limits"].update(pages_per_query=21),
             lambda d: d["limits"].update(pages_per_batch=1),
             lambda d: d["limits"].pop("timeout_seconds"),
+            lambda d: d["limits"].update(engine_connect_timeout_seconds=True),
+            lambda d: d["limits"].update(engine_read_timeout_seconds=0),
+            lambda d: d["limits"].update(engine_read_timeout_seconds=91),
+            lambda d: d["limits"].update(timeout_seconds=90),
+            lambda d: d["limits"].update(concurrency=1),
             lambda d: d["scope"]["page_collection"].update(recursive_crawling=True),
             lambda d: d["queries"].append(d["queries"][0]),
         ]
@@ -63,6 +79,18 @@ class PolicyTests(unittest.TestCase):
                 path.write_text(json.dumps(data))
                 with self.assertRaises(PolicyError):
                     load_policy(path)
+
+    def test_legacy_policy_keeps_its_original_transport_budget(self):
+        data=json.loads(CONFIG.read_text())
+        data['limits'].pop('engine_connect_timeout_seconds')
+        data['limits'].pop('engine_read_timeout_seconds')
+        data['limits'].update(concurrency=2,timeout_seconds=90)
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'legacy-policy.json'
+            path.write_text(json.dumps(data))
+            policy=load_policy(path)
+        self.assertEqual(policy.limits.engine_connect_timeout_seconds,3)
+        self.assertEqual(policy.limits.engine_read_timeout_seconds,5)
 
     def test_text_caps_preserve_unicode_and_mark_truncation(self):
         limits = enabled_policy().limits

@@ -41,7 +41,8 @@ def main():
               "preset_mapping": "threat_intel", "mode": "single_query_metadata_only",
               "collection_window": {"start": effective.start.isoformat(), "end": effective.end.isoformat()},
               "base_config_sha256": policy.config_sha256, "limits": asdict(policy.limits),
-              "transport_overrides": {"engine_connect_timeout_seconds": 3, "engine_read_timeout_seconds": 5, "http_retries": 0},
+              "transport_overrides": {"engine_connect_timeout_seconds": policy.limits.engine_connect_timeout_seconds,
+                                      "engine_read_timeout_seconds": policy.limits.engine_read_timeout_seconds, "http_retries": 0},
               "source_titles_and_urls_persisted": False, "page_retrieval_enabled": False,
               "model_calls_enabled": False, "research_search_performed": False}
     if not args.run:
@@ -72,7 +73,7 @@ def main():
             # larger host budget covers setup/reporting; container removal is final cleanup.
             result = subprocess.run([docker, "start", "--attach", "--interactive", name],
                                     input=json.dumps(request), text=True, encoding="utf-8",
-                                    capture_output=True, timeout=110, check=False)
+                                    capture_output=True, timeout=policy.limits.timeout_seconds + 20, check=False)
             if result.returncode:
                 raise RuntimeError("Pilot process failed")
             observation = json.loads(result.stdout)

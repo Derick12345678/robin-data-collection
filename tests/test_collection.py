@@ -1,13 +1,15 @@
 from datetime import datetime,timedelta,timezone
 import json
+import csv
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
-from robin_collect.collection import collect,prepare,load_key,exclusive
+from robin_collect.collection import collect,prepare,load_key,exclusive,write_artifacts
 from robin_collect.collection_store import CollectionStore
 from robin_collect.observations import observation,validate_observation,pseudonym
+from robin_collect.errors import CollectionError
 
 ROOT=Path(__file__).resolve().parents[1]
 KEY='synthetic-private-hmac-key-for-tests-123456'
@@ -38,7 +40,8 @@ class PrivacyTests(unittest.TestCase):
         return observation(source,'q001',KEY,datetime.now(timezone.utc).isoformat(),datetime.now(timezone.utc),{'Northwind':['Northwind']})
     def test_every_unstructured_field_is_withheld_and_entities_are_stable(self):
         row=self.row();encoded=json.dumps(row)
-        for sensitive in ['Northwind','Alice Smith','alice@example.invalid','123-45-6789','Main Street','synthetic-secret',URL]:self.assertNotIn(sensitive,encoded)
+        for sensitive in ['Northwind','Alice Smith','alice@example.invalid','123-45-6789','Main Street','synthetic-secret']:self.assertNotIn(sensitive,encoded)
+        self.assertEqual(row['source_url'],URL)
         self.assertEqual(row['organization_pseudonyms'],[pseudonym(KEY,'organization','northwind')])
         self.assertEqual(row['relevance_reason'],'disallowed_content')
         self.assertEqual(row['review_status'],'pending_review')
@@ -61,6 +64,19 @@ class PrivacyTests(unittest.TestCase):
         self.assertEqual(row['relevance_decision'],'candidate')
         old=(datetime.now(timezone.utc)-timedelta(days=100)).isoformat()
         self.assertEqual(self.row(snippet='',publication_date=old)['relevance_reason'],'out_of_date')
+
+    def test_source_url_contract_rejects_unsafe_or_unnormalized_values(self):
+        for url in ['javascript:alert(1)','https://user:password@example.invalid/',
+                    'https://example.invalid/\nprivate','https://example.invalid/?utm_source=test']:
+            row=self.row();row['source_url']=url
+            with self.subTest(url=url), self.assertRaises(ValueError):validate_observation(row,'q001')
+
+    def test_long_source_url_preserves_locator_beyond_listing_cap(self):
+        url=URL+'?topic='+('a'*600)+'&utm_source=search#section'
+        row=self.row(link=url)
+        self.assertEqual(row['source_url'],URL+'?topic='+('a'*600))
+        self.assertTrue(row['listing_url_truncated'])
+        validate_observation(row,'q001')
 
 
 class CollectionTests(unittest.TestCase):
@@ -85,8 +101,209 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse(result['approved_export_available'])
         records=(Path(result['output_directory'])/'observations.review.jsonl').read_text()
         database=(self.root/'data/live/collection.sqlite').read_bytes()
-        for raw in [b'Northwind',b'Alice Smith',b'alice@example.invalid',URL.encode()]:self.assertNotIn(raw,database)
+        for raw in [b'Northwind',b'Alice Smith',b'alice@example.invalid']:self.assertNotIn(raw,database)
+        self.assertIn(URL.encode(),database)
         self.assertNotIn('Northwind',records)
+        self.assertNotIn(URL,records)
+
+    def test_private_sources_export_links_queries_and_excludes_other_runs(self):
+        self.config['queries']=[{**q,'enabled':True} for q in json.loads((ROOT/'config/queries.json').read_text())['queries'][:2]]
+        self.write_config()
+        result=collect(self.root,'sources',collector=FakeCollector())
+        directory=Path(result['output_directory'])
+        private=directory/'sources.private.csv'
+        with private.open(newline='') as stream:rows=list(csv.DictReader(stream))
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['source_url'],URL)
+        self.assertEqual(rows[0]['source_host'],'a'*56+'.onion')
+        self.assertEqual(rows[0]['query_ids'],'q001;q002')
+        self.assertEqual(rows[0]['url_status'],'retained')
+        self.assertEqual(private.stat().st_mode & 0o777,0o600)
+        self.assertEqual(directory.stat().st_mode & 0o777,0o700)
+        for filename in ['manifest.json','quality.json','observations.review.jsonl']:
+            self.assertNotIn(URL,(directory/filename).read_text())
+        store=self.store()
+        try:
+            store.db.execute('INSERT INTO source_locations VALUES(?,?)',('unrelated','https://other.example.invalid/'))
+            store.db.commit()
+            self.assertEqual(len(store.source_locations('sources')),1)
+            self.assertNotIn(URL,store.db.execute('SELECT safe_json FROM source_observations').fetchone()[0])
+            # Previously saved observations cannot recover a discarded locator.
+            store.db.execute('DELETE FROM source_locations');store.db.commit()
+            result=write_artifacts(self.root,store,'sources')
+            self.assertEqual(result['source_urls_missing'],1)
+            with private.open(newline='') as stream:row=next(csv.DictReader(stream))
+            self.assertEqual(row['source_url'],'')
+            self.assertEqual(row['url_status'],'unavailable_legacy')
+        finally:store.close()
+
+    def test_review_decision_changes_quality_counts_and_private_index(self):
+        collect(self.root,'review-counts',collector=FakeCollector())
+        store=self.store()
+        try:
+            identity=store.observations('review-counts')[0]['observation_id']
+            store.review(identity,'rejected','unrelated','reviewer01','review-counts')
+            result=write_artifacts(self.root,store,'review-counts')
+            self.assertEqual(result['relevance_counts'],{'candidate':0,'rejected':1,'needs_review':0})
+            with (Path(result['output_directory'])/'sources.private.csv').open(newline='') as stream:
+                self.assertEqual(next(csv.DictReader(stream))['effective_relevance_decisions'],'rejected')
+        finally:store.close()
+
+    def test_review_annotations_preserve_history_and_export_effective_labels(self):
+        collect(self.root,'labels',collector=FakeCollector())
+        store=self.store()
+        try:
+            identity=store.observations('labels')[0]['observation_id']
+            store.review(identity,'candidate','consistent_with_scope','reviewer01','labels',
+                         information_categories=['passwords','emails','emails'],source_type='forum_post',classification_confidence='high')
+            store.review(identity,'needs_review','requires_source_review','reviewer02','labels')
+            record=store.observations('labels')[0]
+            self.assertEqual(record['effective_information_categories'],['emails','passwords'])
+            self.assertEqual(record['effective_source_type'],'forum_post')
+            self.assertEqual(record['effective_classification_confidence'],'high')
+            self.assertEqual(record['category_label_origin'],'human_review')
+            self.assertEqual(record['review_history'][0]['information_categories'],['emails','passwords'])
+            result=write_artifacts(self.root,store,'labels')
+            path=Path(result['output_directory'])/'analysis.candidate.csv'
+            with path.open(newline='') as stream:row=next(csv.DictReader(stream))
+            self.assertEqual(row['information_categories'],'emails;passwords')
+            self.assertEqual(row['relevance_decision'],'needs_review')
+            self.assertEqual(row['source_type'],'forum_post')
+            self.assertNotIn(URL,path.read_text())
+            store.review(identity,'rejected','unrelated','reviewer03','labels',information_categories=[],source_type='unknown',classification_confidence='unknown')
+            record=store.observations('labels')[0]
+            self.assertEqual(record['effective_information_categories'],[])
+            self.assertEqual(len(record['review_history']),3)
+            result=write_artifacts(self.root,store,'labels')
+            with path.open(newline='') as stream:row=next(csv.DictReader(stream))
+            self.assertEqual(row['information_categories'],'none_identified')
+            self.assertEqual(row['category_label_origin'],'human_review')
+        finally:store.close()
+
+    def test_invalid_review_labels_are_not_stored(self):
+        collect(self.root,'bad-labels',collector=FakeCollector())
+        store=self.store()
+        try:
+            identity=store.observations('bad-labels')[0]['observation_id']
+            for fields in [{'information_categories':'emails'},{'information_categories':['secret-value']},
+                           {'source_type':'source-title'},{'classification_confidence':'certain'}]:
+                with self.subTest(fields=fields),self.assertRaises(ValueError):
+                    store.review(identity,'candidate','consistent_with_scope','reviewer01','bad-labels',**fields)
+            self.assertEqual(store.observations('bad-labels')[0]['review_history'],[])
+        finally:store.close()
+
+    def test_export_failure_preserves_complete_previous_generation(self):
+        result=collect(self.root,'atomic',collector=FakeCollector())
+        directory=Path(result['output_directory'])
+        (directory/'operator-note.md').write_text('keep this local note')
+        original={p.name:p.read_bytes() for p in directory.iterdir()}
+        store=self.store()
+        try:
+            identity=store.observations('atomic')[0]['observation_id']
+            store.review(identity,'rejected','unrelated','reviewer01','atomic')
+            real_open=__import__('os').open
+            def fail_csv(path,*args,**kwargs):
+                if str(path).endswith('sources.private.csv'):raise OSError('synthetic write failure')
+                return real_open(path,*args,**kwargs)
+            with patch('robin_collect.collection.os.open',side_effect=fail_csv),self.assertRaises(OSError):
+                write_artifacts(self.root,store,'atomic')
+            self.assertEqual({p.name:p.read_bytes() for p in directory.iterdir()},original)
+            write_artifacts(self.root,store,'atomic')
+            self.assertEqual((directory/'operator-note.md').read_text(),'keep this local note')
+            self.assertEqual(json.loads((directory/'quality.json').read_text())['relevance_counts']['rejected'],1)
+            # A kill between directory renames leaves a recoverable previous snapshot.
+            directory.rename(directory.with_name('.atomic.previous'))
+            write_artifacts(self.root,store,'atomic')
+            self.assertEqual((directory/'operator-note.md').read_text(),'keep this local note')
+        finally:store.close()
+
+    def test_health_failure_is_persisted_without_raw_diagnostics(self):
+        collector=FakeCollector()
+        collector.health=lambda:{'status':'starting','code':'tor_bootstrapping','exit_code':1,'details':'synthetic-sensitive-value'}
+        result=collect(self.root,'health',collector=collector)
+        self.assertEqual(result['status'],'needs_attention')
+        self.assertEqual(result['health'],{'status':'starting','code':'tor_bootstrapping','exit_code':1})
+        self.assertEqual(collector.calls,[])
+        manifest=(Path(result['output_directory'])/'manifest.json').read_text()
+        self.assertNotIn('synthetic-sensitive-value',manifest)
+        self.assertEqual(json.loads(manifest)['health']['code'],'tor_bootstrapping')
+
+    def test_disabled_preflight_does_not_create_private_storage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);(root/'config').mkdir()
+            data=json.loads((ROOT/'config/queries.json').read_text())
+            (root/'config/queries.json').write_text(json.dumps(data))
+            collector=FakeCollector()
+            with self.assertRaises(CollectionError) as caught:collect(root,'disabled',collector=collector)
+            self.assertEqual(caught.exception.code,'no_enabled_queries')
+            self.assertFalse((root/'data').exists())
+            self.assertEqual(collector.calls,[])
+
+    def test_interrupted_container_cleanup_precedes_config_drift_rejection(self):
+        with self.assertRaises(KeyboardInterrupt):collect(self.root,'drift',collector=FakeCollector(interrupt_at=1))
+        self.config['version']='changed';self.write_config()
+        collector=FakeCollector()
+        with self.assertRaises(CollectionError) as caught:collect(self.root,'drift',resume=True,collector=collector)
+        self.assertEqual(caught.exception.code,'run_configuration_changed')
+        self.assertEqual(len(collector.cleanups),1)
+        self.assertEqual(collector.calls,[])
+
+    def test_missing_docker_is_reported_before_new_database_creation(self):
+        with patch('robin_collect.collection.RobinMCPCollector',side_effect=RuntimeError('synthetic missing executable')):
+            with self.assertRaises(CollectionError) as caught:collect(self.root,'no-docker')
+        self.assertEqual(caught.exception.code,'docker_cli_unavailable')
+        self.assertFalse((self.root/'data/live/collection.sqlite').exists())
+
+    def test_last_in_run_time_tracks_return_to_an_earlier_content_version(self):
+        self.config['queries']=[{**q,'enabled':True} for q in json.loads((ROOT/'config/queries.json').read_text())['queries'][:3]]
+        self.write_config()
+        class VariantCollector(FakeCollector):
+            def collect(self,query,context):
+                result=super().collect(query,context)
+                index=int(query['id'][-1])
+                title='Company database breach version '+('B' if index==2 else 'A')
+                result['observations']=[observation({'title':title,'link':URL},query['id'],context['key'],
+                    '2026-12-06T10:00:0'+str(index)+'+00:00',datetime.now(timezone.utc))]
+                return result
+        collect(self.root,'versions',collector=VariantCollector())
+        store=self.store()
+        try:
+            rows=store.observations('versions')
+            self.assertEqual(len(rows),2)
+            returned=next(row for row in rows if len(row['query_ids'])==2)
+            self.assertEqual(returned['collected_at_utc'],'2026-12-06T10:00:01+00:00')
+            self.assertEqual(returned['last_collected_in_run_at_utc'],'2026-12-06T10:00:03+00:00')
+        finally:store.close()
+
+    def test_legacy_review_schema_upgrades_without_fabricating_category_labels(self):
+        collect(self.root,'legacy',collector=FakeCollector())
+        store=self.store()
+        try:
+            identity=store.observations('legacy')[0]['observation_id']
+            store.review(identity,'candidate','consistent_with_scope','reviewer01','legacy')
+            with store.db:
+                for table in ['collection_reviews','collection_review_events']:
+                    primary='event_id INTEGER PRIMARY KEY AUTOINCREMENT,' if table.endswith('events') else ''
+                    suffix='' if table.endswith('events') else ', PRIMARY KEY(run_id,observation_id)'
+                    store.db.execute('ALTER TABLE '+table+' RENAME TO '+table+'_newer')
+                    store.db.execute('CREATE TABLE '+table+' ('+primary+'run_id TEXT NOT NULL,observation_id TEXT NOT NULL,decision TEXT NOT NULL,reason TEXT NOT NULL,reviewer TEXT NOT NULL,reviewed_at TEXT NOT NULL'+suffix+')')
+                    columns='run_id,observation_id,decision,reason,reviewer,reviewed_at'
+                    store.db.execute('INSERT INTO '+table+' ('+columns+') SELECT '+columns+' FROM '+table+'_newer')
+                    store.db.execute('DROP TABLE '+table+'_newer')
+                for table in ['source_observations','observation_matches']:
+                    row=json.loads(store.db.execute('SELECT safe_json FROM '+table).fetchone()[0])
+                    row.pop('information_categories',None);row.pop('classification_basis',None)
+                    store.db.execute('UPDATE '+table+' SET safe_json=?',(json.dumps(row),))
+        finally:store.close()
+        store=self.store()
+        try:
+            record=store.observations('legacy')[0]
+            self.assertEqual(record['effective_information_categories'],[])
+            self.assertEqual(record['category_label_origin'],'unknown')
+            self.assertEqual(record['effective_classification_confidence'],'unknown')
+            self.assertEqual(record['review_history'][0]['decision'],'candidate')
+            self.assertIsNone(record['human_review']['information_categories'])
+        finally:store.close()
     def test_interruption_preserves_completed_work_and_charges_uncertain_attempt(self):
         original=json.loads((ROOT/'config/queries.json').read_text())['queries']
         self.config['queries']=[{**q,'enabled':True} for q in original[:3]];self.write_config()

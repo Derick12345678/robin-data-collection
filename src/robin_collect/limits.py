@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone, timedelta
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -37,6 +38,10 @@ class Limits:
     max_retries: int
     retry_backoff_initial_seconds: int
     retry_backoff_max_seconds: int
+    # Preserve historical transport behavior when loading an older policy that
+    # predates these fields. New configured batches set them explicitly.
+    engine_connect_timeout_seconds: int = 3
+    engine_read_timeout_seconds: int = 5
 
     def __post_init__(self):
         for name, value in asdict(self).items():
@@ -52,6 +57,16 @@ class Limits:
             raise PolicyError("Text/concurrency limits are outside pinned Robin ranges")
         if self.retry_backoff_initial_seconds > self.retry_backoff_max_seconds:
             raise PolicyError("Initial backoff cannot exceed maximum backoff")
+        if self.engine_connect_timeout_seconds > 60 or self.engine_read_timeout_seconds > 90:
+            raise PolicyError("Engine timeouts exceed bounded transport limits")
+
+    @property
+    def search_wave_budget_seconds(self):
+        # The pinned Robin release searches sixteen engines. This is a planning
+        # allowance, not a guarantee: redirects/body reads can take longer, so
+        # the shared operation deadline remains the final bound.
+        return math.ceil(16 / self.concurrency) * (
+            self.engine_connect_timeout_seconds + self.engine_read_timeout_seconds)
 
 
 @dataclass(frozen=True)
@@ -89,6 +104,7 @@ class Policy:
             "maximum_results_if_all_queries_enabled": len(self.query_ids) * self.limits.results_per_query,
             "page_budgets_count": "all_fetch_attempts_including_failures_and_retries",
             "timeout_scope": "dispatched_operation_including_retries_and_backoff",
+            "search_wave_budget_seconds": self.limits.search_wave_budget_seconds,
             "network_activity": False,
         }
 
@@ -120,7 +136,11 @@ def load_policy(path: Path):
         values = data["limits"]
         if data["status"] != "approved":
             raise PolicyError("Collection scope must be approved")
-        limits = Limits(**{name: values[name] for name in Limits.__dataclass_fields__})
+        optional_transport = {'engine_connect_timeout_seconds': 3, 'engine_read_timeout_seconds': 5}
+        limits = Limits(**{name: values.get(name, optional_transport[name]) if name in optional_transport else values[name]
+                           for name in Limits.__dataclass_fields__})
+        if limits.timeout_seconds < limits.search_wave_budget_seconds + 20:
+            raise PolicyError("Operation timeout must cover search worker waves plus 20 seconds of setup")
         if (values.get("page_budget_counts") != "attempts_including_failures_and_retries"
                 or values.get("timeout_scope") != "operation_including_retries_and_backoff"):
             raise PolicyError("Unsupported page-budget or timeout semantics")

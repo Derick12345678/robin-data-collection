@@ -35,6 +35,11 @@ class PilotTests(unittest.TestCase):
         source = pilot.server_source(Path("/tmp/pilot-stats.json"), 20, inspect.getsource(pilot.aggregate))
         compile(source, "generated-pilot-server", "exec")
 
+    def test_invalid_engine_timeouts_are_rejected_before_codegen(self):
+        for timeouts in [(0, 5), (True, 5), (20, 91), (5,), 'untrusted']:
+            with self.subTest(timeouts=timeouts), self.assertRaises(ValueError):
+                pilot.server_source(Path('/tmp/stats'), 20, inspect.getsource(pilot.aggregate), engine_timeout=timeouts)
+
     def test_success_count_must_agree_with_mcp_header(self):
         stats = pilot.aggregate(outcome(), 20)
         self.assertEqual(pilot.search_status("status: ok\n2 results for synthetic", stats), "completed")
@@ -61,13 +66,13 @@ class PilotTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "posix" and hasattr(signal, "setitimer"), "Production watchdog runs in Linux containers")
 class RemoteDeadlineTests(unittest.TestCase):
-    def run_worker(self, *, budget, work_seconds, cleanup_seconds=0):
+    def run_worker(self, *, budget, work_seconds, cleanup_seconds=0, engine_timeout=(20, 30)):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             stats = directory / "stats.json"
             deadline_file = directory / "deadline"
             heartbeat = directory / "heartbeat"
-            generated = pilot.server_source(stats, 20, inspect.getsource(pilot.aggregate), deadline_file)
+            generated = pilot.server_source(stats, 20, inspect.getsource(pilot.aggregate), deadline_file, engine_timeout=engine_timeout)
             # Stub the transport/modules only: execute the production generated
             # observed() wrapper in a real subprocess with blocking worker threads.
             # No Tor, requests, MCP dependency, or network connection is used.
@@ -78,6 +83,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 heartbeat=Path({str(heartbeat)!r})
 def blocking_search(query,max_workers):
+ assert sys.modules['search'].ENGINE_TIMEOUT=={engine_timeout!r}
  end=time.monotonic()+{work_seconds!r}
  while time.monotonic()<end:
   with heartbeat.open('a') as stream: stream.write(str(time.monotonic())+'\\n')
@@ -115,6 +121,10 @@ Path({str(deadline_file)!r}).write_text(str(time.monotonic()+{budget!r}))
 
     def test_completed_source_work_disarms_watchdog_for_cleanup(self):
         result, _, _ = self.run_worker(budget=0.2, work_seconds=0, cleanup_seconds=0.35)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_configured_engine_timeouts_reach_remote_search(self):
+        result, _, _ = self.run_worker(budget=0.3, work_seconds=0, engine_timeout=(7, 11))
         self.assertEqual(result.returncode, 0, result.stderr)
 
 

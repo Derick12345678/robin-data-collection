@@ -1,4 +1,4 @@
-"""Structured-only source observations: untrusted free text never leaves memory."""
+"""Structured observations with source URLs for a separate private locator store."""
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -6,8 +6,9 @@ import json
 import re
 from .normalize import normalize_text, normalize_url
 from .sanitize import sanitize
+from .taxonomy import mentioned_categories, validate_categories, has_denial_or_uncertainty
 
-POLICY_VERSION = "organizational-exposure-1-structured-only"
+POLICY_VERSION = "sensitive-information-3-category-hints"
 
 
 def pseudonym(key, kind, value):
@@ -51,11 +52,16 @@ def classify(text, published, window_start, lookback_days):
         except (ValueError, AttributeError):
             return "needs_review", "publication_date_uncertain", "unknown", "uncertain"
     exposure = bool(re.search(r"\b(?:breach|leak|leaked|exposure|exposed|stolen)\b", lowered))
+    sale = bool(re.search(r"\b(?:sale|selling|sell|offering|advertis(?:e|ing|ement))\b", lowered))
+    information = mentioned_categories(text)
     subject = bool(re.search(r"\b(?:company|corporate|organization|organizational|database|customer|employee|hospital|university|retail|business)\b", lowered))
     category = "database" if "database" in lowered else "customer_data" if "customer" in lowered else "organizational_data" if subject else "unknown"
-    if exposure and subject:
-        return "candidate", "organizational_exposure_claim_unverified", category, "known" if published else "unknown"
-    if re.search(r"\b(?:welcome|directory|advertise|advertising)\b", lowered) and not exposure:
+    if (exposure or sale) and (subject or information):
+        if has_denial_or_uncertainty(text):
+            return "needs_review", "claim_denied_or_uncertain", category, "known" if published else "unknown"
+        reason = "organizational_exposure_claim_unverified" if subject else "information_exposure_claim_unverified"
+        return "candidate", reason, category, "known" if published else "unknown"
+    if re.search(r"\b(?:welcome|directory|advertise|advertising)\b", lowered) and not exposure and not information:
         return "rejected", "generic_advertising", category, "known" if published else "unknown"
     return "needs_review", "insufficient_context", category, "known" if published else "unknown"
 
@@ -74,6 +80,7 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
     content_id = pseudonym(key, "content", content)
     identity = pseudonym(key, "observation", source + "\0" + content_id)
     text = title + " " + snippet
+    information = mentioned_categories(text)
     _, categories = sanitize(text)
     organizations = []
     for canonical, aliases in entities.items():
@@ -83,7 +90,7 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
     # Withhold ALL original free text, not just regex matches. Unknown names,
     # addresses, secrets, source handles, and exposed records cannot leak through.
     safe_title = "Source observation [TITLE_" + pseudonym(key, "title", title) + "]"
-    summary = "Possible organizational exposure claim; unverified." if decision == "candidate" else "Insufficient source context for an exposure finding." if decision == "needs_review" else "Excluded under collection criteria."
+    summary = "Possible sensitive-information exposure claim; unverified." if decision == "candidate" else "Insufficient source context for an exposure finding." if decision == "needs_review" else "Excluded under collection criteria."
     return {
         "similarity_tokens": sorted({pseudonym(key,"similarity_token",token.casefold()) for token in re.findall(r"\w+",text)})[:64],
         "observation_id": identity, "source_pseudonym": source, "content_pseudonym": content_id,
@@ -92,13 +99,16 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
         "organization_pseudonyms": sorted(set(organizations)),
         "organization_detection": "registry_match" if organizations else "unknown",
         "research_category": category, "source_type": "unknown", "language": "unknown",
+        "information_categories": information,
+        "classification_basis": "keyword_mentions" if information else "no_category_evidence",
         "relevance_decision": decision, "relevance_reason": reason,
         "publication_date_status": date_status, "source_claimed_publication_date": datetime.fromisoformat(row["publication_date"].replace("Z", "+00:00")).isoformat() if date_status == "known" else None,
         "snippet_available": bool(snippet), "snippet_sanitized": "[TEXT_WITHHELD]" if snippet else "",
         "listing_title_truncated": len(title) > 200, "listing_url_truncated": len(url) > 500,
-        "source_capture": "before_mcp_listing_truncation", "raw_url_persisted": False,
+        "source_capture": "before_mcp_listing_truncation", "raw_url_persisted": True,
+        "source_url": url,
         "redaction_categories": sorted(set(categories + ["unstructured_text_withheld"] + (["organization_pseudonymized"] if organizations else []))),
-        "review_status": "pending_review", "privacy_mode": "structured_only", "policy_version": POLICY_VERSION,
+        "review_status": "pending_review", "privacy_mode": "structured_with_private_sources", "policy_version": POLICY_VERSION,
     }
 
 
@@ -118,6 +128,8 @@ def capture_observations(rows, query_id, key, window_start, entities, lookback_d
 
 
 SAFE_KEYS = {
+    'information_categories',
+    'classification_basis',
     'collected_at_utc',
     'content_pseudonym',
     'language',
@@ -143,18 +155,28 @@ SAFE_KEYS = {
     'source_claimed_publication_date',
     'source_pseudonym',
     'source_type',
+    'source_url',
     'summary_sanitized',
     'title_sanitized',
 }
 
 
 def validate_observation(record, query_id):
+    # Legacy metadata can lack category hints. Never invent labels from query IDs.
+    if isinstance(record, dict):
+        record = dict(record)
+        record.setdefault('information_categories', [])
+        record.setdefault('classification_basis', 'no_category_evidence')
     if not isinstance(record,dict) or set(record)!=SAFE_KEYS or record['query_id']!=query_id:
         raise ValueError('Invalid observation contract')
     for name in ['observation_id','source_pseudonym','content_pseudonym']:
         if not isinstance(record[name],str) or not re.fullmatch(r'[0-9a-f]{64}',record[name]):raise ValueError('Invalid pseudonym')
     if not isinstance(record['title_sanitized'],str) or not re.fullmatch(r'Source observation \[TITLE_[0-9a-f]{64}\]',record['title_sanitized']):raise ValueError('Unsafe title')
-    if not isinstance(record['summary_sanitized'],str) or record['summary_sanitized'] not in {'Possible organizational exposure claim; unverified.','Insufficient source context for an exposure finding.','Excluded under collection criteria.'}:raise ValueError('Unsafe summary')
+    if not isinstance(record['summary_sanitized'],str) or record['summary_sanitized'] not in {'Possible organizational exposure claim; unverified.','Possible sensitive-information exposure claim; unverified.','Insufficient source context for an exposure finding.','Excluded under collection criteria.'}:raise ValueError('Unsafe summary')
+    record['information_categories'] = validate_categories(record['information_categories'])
+    expected_basis = 'keyword_mentions' if record['information_categories'] else 'no_category_evidence'
+    if record['classification_basis'] != expected_basis:
+        raise ValueError('Inconsistent category evidence')
     if not isinstance(record['snippet_sanitized'],str) or record['snippet_sanitized'] not in {'','[TEXT_WITHHELD]'}:raise ValueError('Unsafe excerpt')
     tokens=record['similarity_tokens']
     if not isinstance(tokens,list) or len(tokens)>64 or any(not isinstance(x,str) or not re.fullmatch(r'[0-9a-f]{64}',x) for x in tokens):raise ValueError('Unsafe similarity tokens')
@@ -163,15 +185,19 @@ def validate_observation(record, query_id):
     allowed={
         'organization_detection':{'registry_match','unknown'},'research_category':{'database','customer_data','organizational_data','unknown'},
         'source_type':{'unknown'},'language':{'unknown'},'relevance_decision':{'candidate','rejected','needs_review'},
-        'relevance_reason':{'disallowed_content','out_of_date','publication_date_uncertain','organizational_exposure_claim_unverified','generic_advertising','insufficient_context'},
+        'relevance_reason':{'disallowed_content','out_of_date','publication_date_uncertain','organizational_exposure_claim_unverified','information_exposure_claim_unverified','claim_denied_or_uncertain','generic_advertising','insufficient_context'},
         'publication_date_status':{'known','unknown','uncertain'},'review_status':{'pending_review'},
-        'privacy_mode':{'structured_only'},'policy_version':{POLICY_VERSION},'source_capture':{'before_mcp_listing_truncation'},
+        'privacy_mode':{'structured_with_private_sources'},'policy_version':{POLICY_VERSION},'source_capture':{'before_mcp_listing_truncation'},
     }
     for name,values in allowed.items():
         if not isinstance(record[name],str) or record[name] not in values:raise ValueError('Invalid structured field')
     for name in ['snippet_available','listing_title_truncated','listing_url_truncated','raw_url_persisted']:
         if type(record[name]) is not bool:raise ValueError('Invalid flag')
-    if record['raw_url_persisted']:raise ValueError('Raw URL persistence forbidden')
+    url = record['source_url']
+    if not isinstance(url, str) or len(url) > 100_000 or any(ord(c) < 32 or ord(c) == 127 for c in url):
+        raise ValueError('Invalid source URL')
+    if normalize_url(url) != url or not record['raw_url_persisted']:
+        raise ValueError('Invalid source URL retention contract')
     if not isinstance(record['redaction_categories'],list) or any(not isinstance(value,str) for value in record['redaction_categories']) or not set(record['redaction_categories']) <= {'email','credential','phone','ipv4','unstructured_text_withheld','organization_pseudonymized'}:raise ValueError('Unsafe redaction category')
     if 'unstructured_text_withheld' not in record['redaction_categories']:raise ValueError('Missing privacy marker')
     for name in ['collected_at_utc','source_claimed_publication_date']:

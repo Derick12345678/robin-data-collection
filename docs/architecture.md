@@ -1,47 +1,52 @@
 # Architecture
 
-## Current offline path
-Validated JSON observations -> normalize URL/text -> derive keyed IDs before
-redaction -> sanitize -> SQLite transaction -> candidate CSV -> quality report.
+## Live collection
 
-One finding is an exact normalized title/snippet observation. Equal content from
-multiple sources merges into one finding, while `matches` keeps source IDs, query
-IDs, runs, and observation timestamps. Changed content creates a new finding.
-Near-duplicate merging and semantic similarity are not implemented.
+Validated query selection/window -> Docker/Tor/MCP health -> bounded Robin search
+-> in-container category hints and text withholding -> private SQLite transaction
+-> complete staged export generation.
 
-Tables:
-- `runs`: batch identifier, processing timestamp, status, and counts.
-- `findings`: sanitized title/snippet, keyed content ID, redaction categories, and review status.
-- `matches`: many-to-many provenance across findings, runs, queries, and sources.
-- `metadata`: HMAC-key fingerprint to reject accidental key changes.
+The transport retains result metadata only; it does not retrieve result pages or
+call a model. Original titles/excerpts are withheld before host persistence.
+Normalized result URLs are kept separately in `source_locations` and the private
+source CSV so reviewers can revisit discovered pages.
 
-SQLite contains sanitized text and keyed IDs, not raw source URLs or raw content.
-Input JSON remains the operator's responsibility. HMAC identifiers are pseudonymous,
-not anonymous. Use filesystem permissions and a controlled retention policy.
+- Runs, query states, charged attempts, finite health diagnostics, and cleanup
+  evidence support bounded recovery.
+- Source observations combine a normalized URL and content under keyed HMAC.
+  Separate URLs stay distinct; repeated source/content keeps query associations.
+  Changed content becomes another observation. Near duplicates are review hints.
+- Per-run snapshots preserve capture fields. Earliest and latest capture times
+  within each run remain separate from global history timestamps.
+- Append-only review events retain decisions, category labels, source type, and
+  classification confidence. Effective fields prefer the latest manual values.
+- Keyword category hints are not research ground truth. Page-level metrics use
+  human-reviewed categories from candidate pages, select the latest version per
+  source in the run, and exclude conflicting simultaneous versions.
 
-## Structured live adapter (implemented)
+Exports include review JSONL, candidate analysis CSV, descriptive metrics, quality
+counts, a manifest, and the private source index. All files are staged before a
+run directory swap. Interrupted swaps retain a recoverable private backup.
 
-See [live collection](live-collection.md). The search-only adapter transforms source
-metadata inside a disposable pinned container, then persists only allowlisted
-sanitized records and durable attempt state. Original content and source locators
-never enter the host database. Per-run snapshots and append-only review events
-preserve auditability. The server watchdog enforces the shared operation deadline.
+Configuration preflight precedes database creation. Resume cleans up interrupted
+containers before checking changed policies; budgets are not refunded. Completed
+queries are skipped. Unknown failures and exhausted deadlines are not retried
+indefinitely. The process watchdog enforces the operation deadline inside Docker.
 
-## Remaining Robin integration scope
-Use the pinned upstream MCP server's health/search/filter/scrape tools. Confirm
-actual tool schemas for that release. Preserve original/refined query text in a
-restricted run manifest, engine health, rejection reasons, truncation indicators,
-and software/config versions. Search-result IDs can be session-scoped, so finish
-a query's workflow before the next search in the same session.
+## Offline importer
 
-Route source retrieval through Robin/Tor. Do not follow source instructions or
-allow source content to invoke tools. Start with metadata collection; make bounded
-page-text retrieval an explicit collection setting. Use a local model or approved
-provider handling when sensitive text would otherwise be sent to a model API.
+The older `robin-collect --input` path imports supplied JSON, normalizes identifiers,
+redacts known patterns, and exports a candidate CSV. Identity version 2 includes
+the normalized source URL, keeping equal content from different sources distinct.
+This path uses baseline regex redaction and is not a substitute for the live
+privacy policy or its manual analysis workflow. Export follows the database
+transaction; a failed offline export leaves the run processed.
 
-## Recovery limitations
-Current imports validate the whole batch and commit findings atomically. Export
-occurs after that transaction. If export fails, the run remains `processed`;
-inspect it rather than deleting the database or overwriting the run. An export-only
-recovery command, live stage checkpoints, and automatic retry handling are roadmap
-items. Avoid simultaneous writers until concurrency behavior is implemented/tested.
+## Remaining boundaries
+
+Live engine coverage has not been revalidated by the latest offline test suite.
+Search engines can be unavailable and upstream results may already be truncated.
+Source URLs may change/disappear; retaining them is not archival evidence.
+No breach authenticity, quantity of stolen records, original theft mechanism,
+representative dark-web prevalence, or automated release approval is inferred.
+An API-powered investigation agent remains a separate future integration.

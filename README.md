@@ -2,20 +2,31 @@
 
 Team scaffold for reproducible dark-web research collection with Robin and a sanitized CSV deliverable.
 
+## Start here
+
+See the [collect, review, and measure guide](docs/quick-start.md). Run
+`python3 scripts/collect.py doctor --pilot` to identify configuration or Docker/Tor
+problems before attempting a search. Use `queries` to list families and `configure`
+to select a bounded batch without editing JSON by hand.
+
 ## Current status
 
 **Working now:** pinned Robin deployment, strict Docker/Tor/MCP diagnostics, validated
 limits, and a live metadata adapter producing durable sanitized observations,
-provenance, manifests, and review artifacts. A controlled live run saved 10 records;
+provenance, manifests, manual category/source-type review, and descriptive metrics.
+Twelve multi-label keyword categories are hints until manually reviewed.
+A previous controlled live run saved 10 records;
 all need review because the returned metadata provided insufficient context.
 
-**Privacy default:** original titles, excerpts, and URLs are withheld. Records use
-keyed pseudonyms and finite structured fields. Known organization aliases can be
+**Privacy default:** original titles and excerpts are withheld. Source URLs are
+retained locally in a private mapping and `sources.private.csv` so the team can
+revisit findings. Review JSONL and aggregate reports use keyed pseudonyms and
+finite structured fields. Known organization aliases can be
 pseudonymized; unknown entities remain unknown. Read the
 [live collection guide](docs/live-collection.md) before retaining real observations.
 
 **Dataset work remains:** assess source context/relevance, configure the agreed
-query batch and dates, and validate/approve the final sanitized CSV. The review
+query batch and dates, and validate/approve the final analytical CSV. The review
 artifacts are not release-approved datasets. The main query registry stays disabled.
 The [initial pilot handoff](docs/pilot-results.md) describes the earlier aggregate-only
 phase; the live guide documents the current adapter milestone.
@@ -28,6 +39,21 @@ for WSL or Windows commands, local credentials, persistent storage, and verifica
 The pinned environment is used by the structured metadata adapter.
 Run `python scripts/robin.py health` for local Docker/Tor/MCP diagnostics, or add
 `--check-engines` for bounded engine availability probes. See [health checks](docs/health-checks.md).
+
+## Query coverage and saved websites
+
+The registry now has **51 queries**: 15 organizational-context searches plus
+three searches each for emails, passwords, payment cards, banking, government IDs,
+health records, contact details, corporate documents, source code, API secrets,
+browsing activity, and location data. See [query coverage](docs/query-coverage.md).
+All remain disabled until a collection batch is configured; pilot mode uses q001.
+
+After a live run, open `outputs/live/<run-id>/sources.private.csv` to see one row
+per source URL with matching query IDs, observation IDs, collection time, and
+review decisions. These are discovered links, not verified breaches. URLs are
+not opened automatically. Keep this private index out of shared reports and Git.
+Older observations without saved URLs are marked `unavailable_legacy`; the code
+cannot reconstruct discarded links.
 
 ## Collection limits
 
@@ -49,7 +75,7 @@ and the distinction between this transport test and the analytical dataset.
 ```bash
 python3 scripts/collect.py prepare
 python3 scripts/collect.py plan --pilot
-# Explicitly run one approved query and retain only sanitized structured records:
+# Run one pilot query; retain structured records and a private source index:
 python3 scripts/collect.py run --pilot --run-id my-validation
 python3 scripts/collect.py resume --run-id my-validation
 ```
@@ -123,7 +149,8 @@ All exported records are `pending_review`. The exporter creates a **candidate**,
 not an approval or guarantee of anonymization. Regex rules do not reliably find
 names, physical addresses, all secrets, or contextual identifiers. Review relevance,
 near duplicates, and residual sensitive information before distributing a dataset.
-Raw URLs are replaced with HMAC source IDs in exports. Query text is not exported.
+The offline CSV and live review JSONL use HMAC source IDs. The separately named
+`sources.private.csv` contains source URLs for internal review. Query text is not exported.
 
 ## Upstream
 
