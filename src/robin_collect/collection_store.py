@@ -21,6 +21,12 @@ CREATE TABLE IF NOT EXISTS collection_queries (
  original_query_pseudonym TEXT NOT NULL, refined_query_pseudonym TEXT NOT NULL,
  report_json TEXT, error_code TEXT, PRIMARY KEY(run_id,query_id)
 );
+CREATE TABLE IF NOT EXISTS private_query_provenance (
+ run_id TEXT NOT NULL, query_id TEXT NOT NULL,
+ query_text TEXT NOT NULL, query_family TEXT,
+ PRIMARY KEY(run_id,query_id),
+ FOREIGN KEY(run_id,query_id) REFERENCES collection_queries(run_id,query_id)
+);
 CREATE TABLE IF NOT EXISTS collection_attempts (
  run_id TEXT NOT NULL, query_id TEXT NOT NULL, attempt INTEGER NOT NULL,
  container_name TEXT NOT NULL UNIQUE, state TEXT NOT NULL, charged_at TEXT NOT NULL,
@@ -114,6 +120,18 @@ class CollectionStore:
             for query in queries:
                 qhash = pseudonym(self.key, 'query', query['text'])
                 self.db.execute("INSERT INTO collection_queries(run_id,query_id,state,original_query_pseudonym,refined_query_pseudonym) VALUES(?,?,'pending',?,?)", (run_id, query['id'], qhash, qhash))
+                # Freeze the selected search metadata once. Do not reconstruct
+                # historical query text from the user's current registry.
+                self.db.execute("INSERT INTO private_query_provenance(run_id,query_id,query_text,query_family) VALUES(?,?,?,?)",
+                    (run_id, query['id'], query['text'], query.get('family')))
+
+    def query_provenance(self, run_id):
+        """Private CSV metadata; absent legacy snapshots remain unavailable."""
+        return {row['query_id']: {'query_id': row['query_id'], 'text': row['query_text'],
+                                  'family': row['query_family']}
+                for row in self.db.execute(
+                    'SELECT query_id,query_text,query_family FROM private_query_provenance WHERE run_id=?',
+                    (run_id,))}
 
     def run(self, run_id):
         value = self.db.execute("SELECT * FROM collection_runs WHERE run_id=?", (run_id,)).fetchone()

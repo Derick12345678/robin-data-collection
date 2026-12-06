@@ -99,13 +99,13 @@ python3 scripts/collect.py run --run-id study-batch-01
 
 Your data is in **`outputs/csv/study-batch-01.csv`**. One row represents the latest captured version of a source page, with:
 
-- Source URL, query IDs, and collection date.
+- Source URL, query IDs, saved query text/family, and collection date.
 - Readable, redacted title and a short evidence excerpt.
 - Category suggestions tied to exposure/data-sale context, with explanations.
 - Separate raw keyword mentions, so support contacts are not confused with exposed data.
 - Page retrieval status, source-type hint, and human review status.
 
-Promising data listings receive page-read budget before generic directories and services. Every retained result stays visible with its priority and retrieval status. A successful run does not guarantee relevant findings or enough evidence.
+Promising data listings receive page-read budget before generic directories and services. Within each priority group, different websites get a turn before another page from the same website. Every retained result stays visible with its priority and retrieval status. A successful run does not guarantee relevant findings or enough evidence.
 
 ### 4. Analyze with Pandas
 

@@ -46,6 +46,20 @@ After an interruption, `resume --run-id study-batch-01` cleans up outstanding
 containers, preserves charged attempts, and resumes eligible unfinished work.
 It does not restart timed-out or uncertain queries indefinitely.
 
+After a successful pilot, try a small batch with more specific listing queries:
+
+```bash
+python3 scripts/collect.py configure --query-ids q017 q020 q023 --hours 1
+python3 scripts/collect.py doctor
+python3 scripts/collect.py run --run-id listing-check-01
+```
+
+These search for email database listings, credential sale listings, and credit
+card data sale claims. Omit `--pilot` here: that flag always selects q001 instead
+of your configured queries. This is a focused collection check, not a balanced
+study sample or a guarantee of relevant results. Use `configure --study` for the
+12-category batch. The CSV's `query_context` records the exact query text and family.
+
 ## Inspect saved sources and record labels
 
 Open `outputs/csv/<run-id>.csv`. Read the redacted title, evidence excerpt,
