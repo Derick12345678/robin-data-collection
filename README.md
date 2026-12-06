@@ -50,9 +50,9 @@ Choose a batch from **51 available queries**. The diagram describes the study wo
 
 - 🔎 **Broader searches** — 51 queries covering personal and corporate information.
 - 🐳 **Docker-based collection** — Robin and Tor, with bounded requests and resumable runs.
-- 🔗 **Private source index** — keep discovered website links connected to their queries and findings.
+- 🔗 **Evidence in one CSV** — source links, redacted titles, and short page excerpts.
 - 🏷️ **Multiple information labels** — suggest categories, then record reviewer corrections and confidence.
-- 📊 **Research-ready outputs** — candidate CSVs, category frequencies, and co-occurrence statistics.
+- 📊 **Pandas-friendly output** — one row per source page with explicit review and retrieval status.
 - 🩺 **Clear diagnostics** — identify configuration, Docker, Tor, and connection problems before collection.
 
 ### Information categories
@@ -68,7 +68,7 @@ Categories describe information mentioned in a finding. Query wording alone does
 
 ## Quick start
 
-**Requirements:** Python 3.11+ and Docker Desktop with Linux containers running. Tor is included in the pinned Robin image. A model API key is not required for the current search-only workflow.
+**Requirements:** Python 3.11+ and Docker Desktop with Linux containers running. Tor is included in the pinned Robin image. No model API key is required.
 
 ### 1. Set up Robin
 
@@ -88,37 +88,51 @@ If Tor is still starting, wait and run `doctor` again. For Windows/WSL instructi
 
 ```bash
 python3 scripts/collect.py queries
-python3 scripts/collect.py configure --families emails passwords --hours 1
+python3 scripts/collect.py configure --study --hours 2
 python3 scripts/collect.py doctor
 python3 scripts/collect.py run --run-id study-batch-01
 ```
 
-`configure` selects a batch and sets its collection window; it does not start searches. The checked-in queries are disabled until you configure them. Use a new run ID for each new batch.
+`--study` selects one query from each of the 12 information categories, with up to 120 direct-page attempts. Use a new run ID for each batch. For a smaller selection, use `configure --families emails passwords --hours 1`. `--pilot` runs only one query and is a connection check, not a study sample.
 
-### 3. Review and analyze
+### 3. Open your CSV
 
-Open the private source index, review each finding, and record its categories, source type, and confidence. Statistics count unique candidate pages with **manually reviewed categories**.
+Your data is in **`outputs/csv/study-batch-01.csv`**. One row represents the latest captured version of a source page, with:
 
-Follow the [collection and review walkthrough](docs/quick-start.md) for review commands, recovery, and troubleshooting.
+- Source URL, query IDs, and collection date.
+- Readable, redacted title and a short evidence excerpt.
+- Category suggestions and the explanation for those suggestions.
+- Page retrieval status, source-type hint, and human review status.
+
+Failed or inaccessible pages remain visible with an explicit status. A successful run does not guarantee relevant findings or enough evidence.
+
+### 4. Analyze with Pandas
+
+```bash
+python3 -m pip install -e '.[analysis]'
+python3 examples/analyze_csv.py outputs/csv/study-batch-01.csv --include-unreviewed
+```
+
+Or write your own script:
+
+```python
+import pandas as pd
+
+df = pd.read_csv("outputs/csv/study-batch-01.csv", keep_default_na=False)
+print(df[["title", "evidence_excerpt", "information_categories", "page_fetch_status"]].head())
+```
+
+`--include-unreviewed` explores automatic hints. Omit it for statistics restricted to reviewed findings. See the [CSV guide](docs/csv-analysis.md) for column definitions and the [review walkthrough](docs/quick-start.md) for recording manual labels.
 
 ## Research outputs
 
-Each run saves its files under `outputs/live/<run-id>/`.
-
-| File | What it gives you |
-|---|---|
-| `sources.private.csv` | Website links matched to query and finding IDs — **keep private** |
-| `observations.review.jsonl` | Structured findings, category suggestions, and review history |
-| `analysis.candidate.csv` | A table of findings with effective labels and review status |
-| `analysis.metrics.json` | Category percentages, co-occurrence, and source-type counts |
-| `manifest.json` | Collection settings, attempts, and engine coverage |
-| `quality.json` | Missing fields, review counts, duplicates, and diagnostics |
+**One CSV per run in `outputs/csv/`.** You do not need JSON files or SQLite to write analysis scripts. Collection checkpoints and audit records stay internally under `data/live/`.
 
 > [!NOTE]
-> The current collector uses search-result metadata. It does not download leaked datasets or establish how a breach happened. Search coverage is incomplete, and the final dataset still requires review before sharing.
+> The collector reads bounded descriptions from direct search-result pages through Tor. It does not follow links, download attached datasets, or establish how a breach happened. Treat advertisements and category hints as unverified.
 
 > [!IMPORTANT]
-> Original titles and excerpts are withheld. Source URLs may contain identifiers: keep the private source index, database, API keys, and collected results out of Git and public reports.
+> CSVs contain source links and redacted source text. Redaction is imperfect, especially for names and contextual identifiers. Keep these files private and review them before sharing. Existing hash-only exports cannot recover missing text: start a new collection run.
 
 ## Documentation
 

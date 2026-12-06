@@ -190,7 +190,8 @@ def collect(root,run_id=None,pilot=False,resume=False,collector=None):
                     if state['state']=='engines_unreachable':store.allow_retry(run_id,query['id'])
                     name='robin-capture-'+uuid.uuid4().hex
                     number=store.reserve(run_id,query['id'],1+policy.limits.max_retries,deadline.isoformat(),name)
-                    context={'container_name':name,'config':config,'key':key,'entities':entities,'operation_deadline_utc':deadline.isoformat()}
+                    context={'container_name':name,'config':config,'key':key,'entities':entities,'operation_deadline_utc':deadline.isoformat(),
+                             'page_fetch_budget':store.page_budget(run_id,query['id'],number)}
                     # Unexpected interruption leaves the reserved attempt in flight;
                     # resume first cleans it up and marks it uncertain, never refunds it.
                     try:
@@ -268,7 +269,8 @@ def write_artifacts(root,store,run_id):
         'human_category_review_count':sum(r['category_label_origin']=='human_review' for r in records),
         'health':manifest.get('health'),
         'review_required':True,'approved_export_available':False}
-    directory=Path(root)/'outputs/live'/run_id
+    # Audit internals stay beside the database; the user-facing output is one CSV.
+    directory=Path(root)/'data/live/runs'/run_id
     # Raw locators may contain identifiers. Keep them in the explicitly private index.
     source_fields=['source_id','source_url','source_host','url_status','query_ids','observation_ids',
                    'collected_at_utc','effective_relevance_decisions']
@@ -312,4 +314,50 @@ def write_artifacts(root,store,run_id):
         'analysis.metrics.json':json.dumps(summarize(records),indent=2)+'\n',
     }
     _publish_artifacts(directory,artifacts)
-    return {'run_id':run_id,'status':manifest['status'],'output_directory':str(directory),**quality}
+    evidence=store.evidence(run_id)
+    urls={item['source_id']:item['source_url'] or '' for item in locations}
+    latest={}
+    for record in records:
+        source=record['source_pseudonym']
+        if source not in latest or (datetime.fromisoformat(record['last_collected_in_run_at_utc']),record['observation_id']) > (datetime.fromisoformat(latest[source]['last_collected_in_run_at_utc']),latest[source]['observation_id']):
+            latest[source]=record
+    csv_rows=[]
+    for record in sorted(latest.values(),key=lambda r:r['source_pseudonym']):
+        private=evidence.get(record['observation_id'],{})
+        matches=[r for r in records if r['source_pseudonym']==record['source_pseudonym']]
+        labels=record['effective_information_categories']
+        csv_rows.append({
+            'run_id':run_id,'observation_id':record['observation_id'],'source_id':record['source_pseudonym'],
+            'source_url':urls[record['source_pseudonym']],
+            'query_ids':';'.join(sorted({q for r in matches for q in r['query_ids']})),
+            'collected_at_utc':record['last_collected_in_run_at_utc'],
+            'title':private.get('title',''),'evidence_excerpt':private.get('excerpt',''),
+            'evidence_basis':record.get('evidence_basis','search_title'),
+            'page_fetch_status':record.get('page_fetch_status','not_attempted'),
+            'evidence_truncated':str(record.get('evidence_truncated',False)).lower(),
+            'information_categories':';'.join(labels),
+            'category_label_origin':record['category_label_origin'],
+            'source_type':record['effective_source_type'],
+            'source_type_hint':record.get('source_type_hint','unknown'),
+            'classification_explanation':record.get('classification_explanation',''),
+            'classification_confidence':record['effective_classification_confidence'],
+            'relevance_decision':record['effective_relevance_decision'],
+            'relevance_reason':record.get('human_review',{}).get('reason',record['relevance_reason']),
+            'review_status':record['review_status'],
+            'included_in_metrics':str(summarize(matches)['reviewed_candidate_pages']==1).lower(),
+            'duplicate_candidate':str(bool(record['near_duplicate_candidates'] or record['cross_source_duplicate_candidate'])).lower(),
+            'privacy_status':'private_redacted_requires_review',
+        })
+    fields=['run_id','observation_id','source_id','source_url','query_ids','collected_at_utc',
+            'title','evidence_excerpt','evidence_basis','page_fetch_status','evidence_truncated',
+            'information_categories','category_label_origin','source_type','source_type_hint',
+            'classification_explanation','classification_confidence','relevance_decision',
+            'relevance_reason','review_status','included_in_metrics','duplicate_candidate','privacy_status']
+    csv_directory=Path(root)/'outputs/csv'
+    _publish_artifacts(csv_directory,{run_id+'.csv':_csv_text(fields,csv_rows)})
+    evidence_count=sum(bool(row['evidence_excerpt']) for row in csv_rows)
+    readiness='ready_for_review' if evidence_count else 'insufficient_evidence'
+    return {'run_id':run_id,'status':manifest['status'],'output_directory':str(directory),
+            'csv_file':str(csv_directory/(run_id+'.csv')),'csv_rows':len(csv_rows),
+            'rows_with_excerpts':evidence_count,'page_fetch_attempts':manifest['page_fetch_attempts'],
+            'data_readiness':readiness,**quality}

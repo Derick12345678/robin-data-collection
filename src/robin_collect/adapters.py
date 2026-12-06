@@ -9,7 +9,7 @@ class Collector(Protocol):
 
 
 class RobinMCPCollector:
-    """Search-only live adapter; context is required to prevent unbounded calls."""
+    """Bounded search and direct-page evidence adapter; context is required to prevent unbounded calls."""
     def __init__(self, root=None, transport=None):
         if transport is None:
             from .live_adapter import MCPDockerTransport

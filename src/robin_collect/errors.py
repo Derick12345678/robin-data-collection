@@ -9,7 +9,7 @@ MESSAGES = {
     'docker_cli_unavailable': 'Docker CLI was not found. Install/start Docker Desktop; on WSL enable distribution integration. Then run doctor.',
     'key_unavailable': 'The collection key is missing or has unsafe permissions. Run prepare for a new database; restore the original private key for an existing database.',
     'run_configuration_changed': 'This run used a different configuration or capture policy. Export its saved findings and start a new run ID; do not overwrite its history.',
-    'run_not_found': 'No saved run has this ID. Check outputs/live or choose a new run ID with run.',
+    'run_not_found': 'No saved run has this ID. Check outputs/csv or choose a new run ID with run.',
     'run_id_exists': 'This run ID already exists. Use resume for its existing work or choose a new run ID.',
     'cleanup_uncertain': 'An interrupted capture container could not be removed. Start Docker and resume this run to retry cleanup before further collection.',
     'invalid_review': 'Review fields are invalid. Use --help for supported decisions, source types, confidence, and information categories.',

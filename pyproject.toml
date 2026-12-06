@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "robin-data-collection"
-version = "0.2.0"
-description = "Bounded Robin metadata collection, sanitized observations, and review workflows"
+version = "0.3.0"
+description = "Bounded Robin evidence collection and private CSV exports for research"
 requires-python = ">=3.11"
 dependencies = []
+
+[project.optional-dependencies]
+analysis = ["pandas>=2.0"]
 
 [project.scripts]
 robin-collect = "robin_collect.cli:main"

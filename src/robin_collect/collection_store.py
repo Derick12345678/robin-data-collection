@@ -36,6 +36,12 @@ CREATE TABLE IF NOT EXISTS source_observations (
 CREATE TABLE IF NOT EXISTS source_locations (
  source_id TEXT PRIMARY KEY, source_url TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS private_evidence (
+ run_id TEXT NOT NULL REFERENCES collection_runs,
+ observation_id TEXT NOT NULL REFERENCES source_observations,
+ evidence_json TEXT NOT NULL,
+ PRIMARY KEY(run_id,observation_id)
+);
 CREATE TABLE IF NOT EXISTS observation_matches (
  run_id TEXT NOT NULL, query_id TEXT NOT NULL, observation_id TEXT NOT NULL REFERENCES source_observations,
  collected_at TEXT NOT NULL, safe_json TEXT NOT NULL, PRIMARY KEY(run_id,query_id,observation_id),
@@ -70,6 +76,8 @@ class CollectionStore:
         self.db = sqlite3.connect(path, timeout=10)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        if 'reserved_pages' not in {row[1] for row in self.db.execute('PRAGMA table_info(collection_attempts)')}:
+            self.db.execute('ALTER TABLE collection_attempts ADD COLUMN reserved_pages INTEGER NOT NULL DEFAULT 0')
         # Upgrade the initial milestone development database without losing matches.
         if 'safe_json' not in {row[1] for row in self.db.execute('PRAGMA table_info(observation_matches)')}:
             with self.db:
@@ -100,7 +108,7 @@ class CollectionStore:
     def create_run(self, run_id, config_hash, entities_hash, start, end, queries, limits, image):
         with self.db:
             self.db.execute("INSERT INTO collection_runs VALUES(?,?,?,?,NULL,'running',?,?,?,?,?,?,?)",
-                (run_id, config_hash, entities_hash, utc(), start, end, json.dumps([q['id'] for q in queries]), json.dumps(limits), image, '0.2.0', POLICY_VERSION))
+                (run_id, config_hash, entities_hash, utc(), start, end, json.dumps([q['id'] for q in queries]), json.dumps(limits), image, '0.3.0', POLICY_VERSION))
             for query in queries:
                 qhash = pseudonym(self.key, 'query', query['text'])
                 self.db.execute("INSERT INTO collection_queries(run_id,query_id,state,original_query_pseudonym,refined_query_pseudonym) VALUES(?,?,'pending',?,?)", (run_id, query['id'], qhash, qhash))
@@ -122,7 +130,16 @@ class CollectionStore:
             if query['state'] not in {'pending', 'retryable'} or query['attempts'] >= max_attempts:
                 raise RuntimeError("Query cannot be dispatched")
             attempt = query['attempts'] + 1
+            limits = json.loads(self.run(run_id)['limits_json'])
+            batch_used = self.db.execute('SELECT COALESCE(SUM(reserved_pages),0) FROM collection_attempts WHERE run_id=?', (run_id,)).fetchone()[0]
+            query_used = self.db.execute('SELECT COALESCE(SUM(reserved_pages),0) FROM collection_attempts WHERE run_id=? AND query_id=?', (run_id,query_id)).fetchone()[0]
+            remaining_queries = self.db.execute("SELECT COUNT(*) FROM collection_queries WHERE run_id=? AND state IN ('pending','retryable','engines_unreachable')", (run_id,)).fetchone()[0]
+            # Allocate fairly across the remaining queries; reserve before dispatch.
+            available = max(0, limits['pages_per_batch'] - batch_used)
+            fair_share = (available + max(1,remaining_queries) - 1) // max(1,remaining_queries)
+            reserved = min(max(0,limits['pages_per_query']-query_used), available, fair_share)
             self.db.execute("INSERT INTO collection_attempts(run_id,query_id,attempt,container_name,state,charged_at,finished_at,cleanup_confirmed) VALUES(?,?,?,?,'in_flight',?,NULL,0)", (run_id, query_id, attempt, container_name, utc()))
+            self.db.execute('UPDATE collection_attempts SET reserved_pages=? WHERE run_id=? AND query_id=? AND attempt=?', (reserved,run_id,query_id,attempt))
             self.db.execute("UPDATE collection_queries SET state='in_flight',attempts=?,operation_deadline=COALESCE(operation_deadline,?) WHERE run_id=? AND query_id=?", (attempt, deadline, run_id, query_id))
             self.db.commit()
             return attempt
@@ -141,6 +158,9 @@ class CollectionStore:
     def complete(self, run_id, query_id, attempt, outcome):
         cap=json.loads(self.run(run_id)['limits_json'])['results_per_query']
         outcome=validate_outcome(outcome,cap,query_id)
+        reserved = self.db.execute('SELECT reserved_pages FROM collection_attempts WHERE run_id=? AND query_id=? AND attempt=?', (run_id,query_id,attempt)).fetchone()[0]
+        if outcome.get('page_fetch_attempts',0) > reserved:
+            raise ValueError('Page reservation exceeded')
         with self.db:
             query = self.query(run_id, query_id)
             if query['state'] != 'in_flight' or query['attempts'] != attempt:
@@ -151,6 +171,7 @@ class CollectionStore:
                 for item in outcome['observations']:
                     item = dict(item)
                     source_url = item.pop('source_url')
+                    evidence = item.pop('private_evidence', None)
                     if pseudonym(self.key, 'source', source_url) != item['source_pseudonym']:
                         raise ValueError('Source URL does not match source identity')
                     self.db.execute('INSERT OR IGNORE INTO source_locations VALUES(?,?)',
@@ -160,10 +181,23 @@ class CollectionStore:
                         self.db.execute("UPDATE source_observations SET change_review='requires_review' WHERE source_id=?", (item['source_pseudonym'],))
                     safe = json.dumps(item, sort_keys=True)
                     self.db.execute("INSERT INTO source_observations VALUES(?,?,?,?,?,?,?) ON CONFLICT(observation_id) DO UPDATE SET first_collected=MIN(source_observations.first_collected,excluded.first_collected),last_collected=MAX(source_observations.last_collected,excluded.last_collected)", (item['observation_id'], item['source_pseudonym'], item['content_pseudonym'], safe, item['collected_at_utc'], item['collected_at_utc'], 'requires_review' if prior else 'none'))
+                    if evidence is not None:
+                        self.db.execute('INSERT OR REPLACE INTO private_evidence VALUES(?,?,?)', (run_id,item['observation_id'], json.dumps(evidence)))
                     self.db.execute("INSERT OR IGNORE INTO observation_matches(run_id,query_id,observation_id,collected_at,safe_json) VALUES(?,?,?,?,?)", (run_id, query_id, item['observation_id'], item['collected_at_utc'], safe))
             summary = {k:v for k,v in outcome.items() if k != 'observations'}
             self.db.execute("UPDATE collection_attempts SET state=?,finished_at=?,cleanup_confirmed=?,report_json=? WHERE run_id=? AND query_id=? AND attempt=?", (status, utc(), int(cleanup), json.dumps(summary), run_id, query_id, attempt))
             self.db.execute("UPDATE collection_queries SET state=?,report_json=?,error_code=? WHERE run_id=? AND query_id=?", (status, json.dumps(summary), outcome.get('code'), run_id, query_id))
+            if cleanup and status in {'completed','no_results','engines_unreachable'}:
+                # A validated, cleaned-up result gives an exact count. Uncertain
+                # interruptions keep the full reservation and cannot refund work.
+                self.db.execute('UPDATE collection_attempts SET reserved_pages=? WHERE run_id=? AND query_id=? AND attempt=?', (outcome.get('page_fetch_attempts',0),run_id,query_id,attempt))
+
+    def page_budget(self, run_id, query_id, attempt):
+        return self.db.execute('SELECT reserved_pages FROM collection_attempts WHERE run_id=? AND query_id=? AND attempt=?', (run_id,query_id,attempt)).fetchone()[0]
+
+    def evidence(self, run_id):
+        return {row['observation_id']: json.loads(row['evidence_json']) for row in self.db.execute(
+            'SELECT * FROM private_evidence WHERE run_id=?', (run_id,))}
 
     def allow_retry(self, run_id, query_id):
         with self.db:
@@ -252,7 +286,8 @@ class CollectionStore:
             query['report']=json.loads(query.pop('report_json') or '{}')
         result['attempts']=[dict(row) for row in self.db.execute("SELECT * FROM collection_attempts WHERE run_id=? ORDER BY query_id,attempt",(run_id,))]
         for attempt in result['attempts']:attempt['report']=json.loads(attempt.pop('report_json') or '{}')
-        result['page_fetch_attempts']=0
+        result['page_fetch_attempts']=sum(a['report'].get('page_fetch_attempts',0) for a in result['attempts'])
+        result['page_attempts_charged']=sum(a['reserved_pages'] for a in result['attempts'])
         result['raw_content_persisted']=False
         result['source_urls_persisted']=any(row['source_url'] is not None for row in self.source_locations(run_id))
         health=self.db.execute('SELECT status,code,exit_code FROM collection_health WHERE run_id=?',(run_id,)).fetchone()

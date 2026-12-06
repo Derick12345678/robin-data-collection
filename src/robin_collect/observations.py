@@ -6,9 +6,10 @@ import json
 import re
 from .normalize import normalize_text, normalize_url
 from .sanitize import sanitize
-from .taxonomy import mentioned_categories, validate_categories, has_denial_or_uncertainty
+from .taxonomy import mentioned_categories, validate_categories, has_denial_or_uncertainty, SOURCE_TYPES
+from .evidence import excerpt, redact_excerpt, source_hint, FETCH_STATUSES, MAX_EXCERPT
 
-POLICY_VERSION = "sensitive-information-3-category-hints"
+POLICY_VERSION = "sensitive-information-4-private-evidence"
 
 
 def pseudonym(key, kind, value):
@@ -71,15 +72,17 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
         raise ValueError("A stable HMAC key is required")
     entities = validate_entities(entities or {})
     title, snippet = row.get("title", ""), row.get("snippet", "")
-    if not isinstance(title, str) or not isinstance(snippet, str) or max(len(title), len(snippet)) > 100_000:
+    page = row.get('page_text', '')
+    if any(not isinstance(value, str) or len(value) > 100_000 for value in (title, snippet, page)):
         raise ValueError("Invalid source text")
     url = normalize_url(row.get("link") or row.get("url") or "")
     title, snippet = plain(title), plain(snippet)
     source = pseudonym(key, "source", url)
-    content = json.dumps([title, snippet], ensure_ascii=False)
+    page = plain(page)
+    content = json.dumps([title, snippet, page] if page else [title, snippet], ensure_ascii=False)
     content_id = pseudonym(key, "content", content)
     identity = pseudonym(key, "observation", source + "\0" + content_id)
-    text = title + " " + snippet
+    text = title + " " + snippet + " " + page
     information = mentioned_categories(text)
     _, categories = sanitize(text)
     organizations = []
@@ -91,7 +94,7 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
     # addresses, secrets, source handles, and exposed records cannot leak through.
     safe_title = "Source observation [TITLE_" + pseudonym(key, "title", title) + "]"
     summary = "Possible sensitive-information exposure claim; unverified." if decision == "candidate" else "Insufficient source context for an exposure finding." if decision == "needs_review" else "Excluded under collection criteria."
-    return {
+    record = {
         "similarity_tokens": sorted({pseudonym(key,"similarity_token",token.casefold()) for token in re.findall(r"\w+",text)})[:64],
         "observation_id": identity, "source_pseudonym": source, "content_pseudonym": content_id,
         "query_id": query_id, "collected_at_utc": collected_at,
@@ -110,6 +113,16 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
         "redaction_categories": sorted(set(categories + ["unstructured_text_withheld"] + (["organization_pseudonymized"] if organizations else []))),
         "review_status": "pending_review", "privacy_mode": "structured_with_private_sources", "policy_version": POLICY_VERSION,
     }
+    record.update(page_fetch_status=row.get('page_fetch_status', 'not_attempted'),
+                  evidence_basis='page_description' if page else 'search_snippet' if snippet else 'search_title',
+                  evidence_truncated=bool(row.get('evidence_truncated', False)),
+                  source_type_hint=source_hint(text),
+                  classification_explanation=('Keyword mentions: ' + ', '.join(information) + '. Unverified; review context.') if information else 'No information-category keywords found.',
+                  private_evidence=None)
+    if row.get('evidence_enabled'):
+        record['private_evidence'] = {'title': redact_excerpt(title, entities, 200),
+                                      'excerpt': excerpt(page or snippet, entities)}
+    return record
 
 
 def capture_observations(rows, query_id, key, window_start, entities, lookback_days):
@@ -128,6 +141,8 @@ def capture_observations(rows, query_id, key, window_start, entities, lookback_d
 
 
 SAFE_KEYS = {
+    'page_fetch_status', 'evidence_basis', 'evidence_truncated', 'source_type_hint',
+    'classification_explanation', 'private_evidence',
     'information_categories',
     'classification_basis',
     'collected_at_utc',
@@ -165,8 +180,16 @@ def validate_observation(record, query_id):
     # Legacy metadata can lack category hints. Never invent labels from query IDs.
     if isinstance(record, dict):
         record = dict(record)
+        if 'information_categories' not in record:
+            record['classification_explanation'] = 'No information-category keywords found.'
         record.setdefault('information_categories', [])
         record.setdefault('classification_basis', 'no_category_evidence')
+        record.setdefault('page_fetch_status', 'not_attempted')
+        record.setdefault('evidence_basis', 'search_title')
+        record.setdefault('evidence_truncated', False)
+        record.setdefault('source_type_hint', 'unknown')
+        record.setdefault('classification_explanation', ('Keyword mentions: ' + ', '.join(record['information_categories']) + '. Unverified; review context.') if isinstance(record['information_categories'],list) and all(isinstance(x,str) for x in record['information_categories']) and record['information_categories'] else 'No information-category keywords found.')
+        record.setdefault('private_evidence', None)
     if not isinstance(record,dict) or set(record)!=SAFE_KEYS or record['query_id']!=query_id:
         raise ValueError('Invalid observation contract')
     for name in ['observation_id','source_pseudonym','content_pseudonym']:
@@ -174,6 +197,17 @@ def validate_observation(record, query_id):
     if not isinstance(record['title_sanitized'],str) or not re.fullmatch(r'Source observation \[TITLE_[0-9a-f]{64}\]',record['title_sanitized']):raise ValueError('Unsafe title')
     if not isinstance(record['summary_sanitized'],str) or record['summary_sanitized'] not in {'Possible organizational exposure claim; unverified.','Possible sensitive-information exposure claim; unverified.','Insufficient source context for an exposure finding.','Excluded under collection criteria.'}:raise ValueError('Unsafe summary')
     record['information_categories'] = validate_categories(record['information_categories'])
+    expected_explanation = ('Keyword mentions: ' + ', '.join(record['information_categories']) + '. Unverified; review context.') if record['information_categories'] else 'No information-category keywords found.'
+    if record['classification_explanation'] != expected_explanation:
+        raise ValueError('Unsafe classification explanation')
+    evidence = record['private_evidence']
+    if evidence is not None:
+        if not isinstance(evidence, dict) or set(evidence) != {'title', 'excerpt'}:
+            raise ValueError('Invalid private evidence')
+        for name, limit in [('title', 200), ('excerpt', MAX_EXCERPT)]:
+            value = evidence[name]
+            if not isinstance(value, str) or len(value) > limit or redact_excerpt(value, limit=limit) != value:
+                raise ValueError('Unredacted private evidence')
     expected_basis = 'keyword_mentions' if record['information_categories'] else 'no_category_evidence'
     if record['classification_basis'] != expected_basis:
         raise ValueError('Inconsistent category evidence')
@@ -187,11 +221,13 @@ def validate_observation(record, query_id):
         'source_type':{'unknown'},'language':{'unknown'},'relevance_decision':{'candidate','rejected','needs_review'},
         'relevance_reason':{'disallowed_content','out_of_date','publication_date_uncertain','organizational_exposure_claim_unverified','information_exposure_claim_unverified','claim_denied_or_uncertain','generic_advertising','insufficient_context'},
         'publication_date_status':{'known','unknown','uncertain'},'review_status':{'pending_review'},
-        'privacy_mode':{'structured_with_private_sources'},'policy_version':{POLICY_VERSION},'source_capture':{'before_mcp_listing_truncation'},
+        'privacy_mode':{'structured_with_private_sources'},'policy_version':{POLICY_VERSION, 'sensitive-information-3-category-hints'},'source_capture':{'before_mcp_listing_truncation'},
+        'page_fetch_status':FETCH_STATUSES, 'evidence_basis':{'search_title', 'search_snippet', 'page_description'},
+        'source_type_hint':set(SOURCE_TYPES),
     }
     for name,values in allowed.items():
         if not isinstance(record[name],str) or record[name] not in values:raise ValueError('Invalid structured field')
-    for name in ['snippet_available','listing_title_truncated','listing_url_truncated','raw_url_persisted']:
+    for name in ['snippet_available','listing_title_truncated','listing_url_truncated','raw_url_persisted','evidence_truncated']:
         if type(record[name]) is not bool:raise ValueError('Invalid flag')
     url = record['source_url']
     if not isinstance(url, str) or len(url) > 100_000 or any(ord(c) < 32 or ord(c) == 127 for c in url):
@@ -233,6 +269,7 @@ def validate_outcome(outcome, cap, query_id):
         if name in outcome:
             if type(outcome[name]) is not int or outcome[name]<0:raise ValueError('Invalid count')
             result[name]=outcome[name]
-    if result.get('page_fetch_attempts',0)!=0 or result.get('model_calls',0)!=0:raise ValueError('Metadata-only contract violated')
+    if result.get('model_calls',0)!=0:raise ValueError('Model calls are not supported')
+    if result.get('page_fetch_attempts',0)>cap:raise ValueError('Page-fetch cap exceeded')
     result['result_cap_applied']=outcome.get('result_cap_applied') is True
     return result

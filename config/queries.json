@@ -1,5 +1,5 @@
 {
-  "version": "1.3",
+  "version": "1.4",
   "status": "approved",
   "research_domain": "Dark-web mentions and advertisements of personal and corporate information",
   "scope": {
@@ -101,8 +101,8 @@
     "limit_policy": "Enforce every applicable limit; stop extracted text at whichever byte or character cap is reached first."
   },
   "sanitization": {
-    "policy_version": "sensitive-information-3-category-hints",
-    "implementation_status": "Live collection withholds original text and stores normalized source URLs in a separate private mapping and private CSV.",
+    "policy_version": "sensitive-information-4-private-evidence",
+    "implementation_status": "Live collection retains short redacted descriptions and normalized URLs in a private CSV; public audit fields remain structured. Redaction is best effort and requires human review.",
     "apply_to": [
       "titles",
       "snippets",
@@ -136,7 +136,7 @@
       "source_category",
       "claimed_exposure_type"
     ],
-    "raw_urls": "Retain normalized HTTP(S) result URLs locally in source_locations and sources.private.csv for team review; omit them from review JSONL and aggregate reports. No automatic source visits.",
+    "raw_urls": "Retain normalized HTTP(S) result URLs locally in source_locations and sources.private.csv for team review; omit them from review JSONL and aggregate reports. Bounded direct result-page visits use Tor; no links or redirects are followed.",
     "export_source_details": "Export a source pseudonym; include a sanitized URL only if necessary and reviewed for residual identifiers.",
     "unsanitized_retention_days": 7,
     "retention_clock": "collection_time",
