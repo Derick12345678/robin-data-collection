@@ -1,161 +1,152 @@
-# Robin Data Collection
+<div align="center">
+  <img src="docs/assets/research-banner.svg" alt="Robin Data Collection — from search results to reviewed research" width="100%">
 
-Team scaffold for reproducible dark-web research collection with Robin and a sanitized CSV deliverable.
+  <p>
+    <a href="https://github.com/Derick12345678/robin-data-collection/actions/workflows/ci.yml"><img src="https://github.com/Derick12345678/robin-data-collection/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+    <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11 or later">
+    <img src="https://img.shields.io/badge/Docker-Robin%20%2B%20Tor-2496ED?logo=docker&logoColor=white" alt="Robin and Tor run in Docker">
+    <img src="https://img.shields.io/badge/Queries-51-38BDF8" alt="51 research queries">
+    <img src="https://img.shields.io/badge/Categories-12-14B8A6" alt="12 information categories">
+  </p>
 
-## Start here
+  <h1>Robin Data Collection</h1>
+  <p>A measurement study of sensitive information exposure on the dark web.</p>
+  <p><b>Discover sources. Review the evidence. Measure the findings.</b></p>
 
-See the [collect, review, and measure guide](docs/quick-start.md). Run
-`python3 scripts/collect.py doctor --pilot` to identify configuration or Docker/Tor
-problems before attempting a search. Use `queries` to list families and `configure`
-to select a bounded batch without editing JSON by hand.
+  <p>
+    <a href="#research-workflow">Workflow</a> &bull;
+    <a href="#features">Features</a> &bull;
+    <a href="#quick-start">Quick start</a> &bull;
+    <a href="#research-outputs">Outputs</a> &bull;
+    <a href="#documentation">Documentation</a>
+  </p>
+</div>
 
-## Current status
+---
 
-**Working now:** pinned Robin deployment, strict Docker/Tor/MCP diagnostics, validated
-limits, and a live metadata adapter producing durable sanitized observations,
-provenance, manifests, manual category/source-type review, and descriptive metrics.
-Twelve multi-label keyword categories are hints until manually reviewed.
-A previous controlled live run saved 10 records;
-all need review because the returned metadata provided insufficient context.
+## The research question
 
-**Privacy default:** original titles and excerpts are withheld. Source URLs are
-retained locally in a private mapping and `sources.private.csv` so the team can
-revisit findings. Review JSONL and aggregate reports use keyed pseudonyms and
-finite structured fields. Known organization aliases can be
-pseudonymized; unknown entities remain unknown. Read the
-[live collection guide](docs/live-collection.md) before retaining real observations.
+**Which categories of potentially exposed personal and corporate information appear most frequently in dark-web search results?**
 
-**Dataset work remains:** assess source context/relevance, configure the agreed
-query batch and dates, and validate/approve the final analytical CSV. The review
-artifacts are not release-approved datasets. The main query registry stays disabled.
-The [initial pilot handoff](docs/pilot-results.md) describes the earlier aggregate-only
-phase; the live guide documents the current adapter milestone.
+This project uses [Robin](https://github.com/apurvsinghgautam/robin) to collect search results, organize sources, and create a reviewed research dataset. We study **mentions and advertisements**—not confirmed breaches or the number of stolen records.
 
-## Robin installation
+## Research workflow
 
-Robin v3.1 is pinned by immutable Docker digest in `compose.yaml`, with release
-provenance in `deploy/robin.lock.json`. Follow [the setup guide](docs/robin-setup.md)
-for WSL or Windows commands, local credentials, persistent storage, and verification.
-The pinned environment is used by the structured metadata adapter.
-Run `python scripts/robin.py health` for local Docker/Tor/MCP diagnostics, or add
-`--check-engines` for bounded engine availability probes. See [health checks](docs/health-checks.md).
+```mermaid
+flowchart LR
+    A["Define 30–50<br/>research searches"] --> B["Automatically run<br/>searches in Robin"]
+    B --> C["Collect<br/>results"]
+    C --> D["Remove duplicates<br/>and sensitive information"]
+    D --> E["Export research<br/>dataset as CSV"]
 
-## Query coverage and saved websites
-
-The registry now has **51 queries**: 15 organizational-context searches plus
-three searches each for emails, passwords, payment cards, banking, government IDs,
-health records, contact details, corporate documents, source code, API secrets,
-browsing activity, and location data. See [query coverage](docs/query-coverage.md).
-All remain disabled until a collection batch is configured; pilot mode uses q001.
-
-After a live run, open `outputs/live/<run-id>/sources.private.csv` to see one row
-per source URL with matching query IDs, observation IDs, collection time, and
-review decisions. These are discovered links, not verified breaches. URLs are
-not opened automatically. Keep this private index out of shared reports and Git.
-Older observations without saved URLs are marked `unavailable_legacy`; the code
-cannot reconstruct discarded links.
-
-## Collection limits
-
-Run `python scripts/robin.py limits` to validate and inspect the approved limits
-without contacting Robin. The reusable guards cap results, page attempts, text,
-retries, and operation time; [collection limits](docs/collection-limits.md) explains
-accounting. The live metadata controller persists attempt budgets and deadlines.
-The main registry remains disabled.
-
-## Controlled pilot
-
-`python scripts/pilot.py` prints a no-network plan. Add `--run` to explicitly dispatch
-one approved metadata-only query in a disposable container and save an aggregate
-report. See [the controlled pilot guide](docs/controlled-pilot.md) for limits, cleanup,
-and the distinction between this transport test and the analytical dataset.
-
-## Live metadata workflow
-
-```bash
-python3 scripts/collect.py prepare
-python3 scripts/collect.py plan --pilot
-# Run one pilot query; retain structured records and a private source index:
-python3 scripts/collect.py run --pilot --run-id my-validation
-python3 scripts/collect.py resume --run-id my-validation
+    classDef step fill:#e5f2ff,stroke:#b9d8f2,stroke-width:1.5px,color:#2489e8,rx:18,ry:18;
+    class A,B,C,D,E step;
+    linkStyle default stroke:#94a3b8,stroke-width:1.5px;
 ```
 
-Windows users can invoke `python scripts/collect.py ...`; a WSL checkout runs its
-SQLite controller inside WSL automatically. See [live collection](docs/live-collection.md)
-for storage, review, recovery, privacy tradeoffs, and configured-batch requirements.
+Choose a batch from **51 available queries**. The diagram describes the study workflow: categories, duplicate decisions, and the final dataset still need human review.
 
-## Offline synthetic quick start (WSL/Linux, Python 3.11+)
+## Features
+
+- 🔎 **Broader searches** — 51 queries covering personal and corporate information.
+- 🐳 **Docker-based collection** — Robin and Tor, with bounded requests and resumable runs.
+- 🔗 **Private source index** — keep discovered website links connected to their queries and findings.
+- 🏷️ **Multiple information labels** — suggest categories, then record reviewer corrections and confidence.
+- 📊 **Research-ready outputs** — candidate CSVs, category frequencies, and co-occurrence statistics.
+- 🩺 **Clear diagnostics** — identify configuration, Docker, Tor, and connection problems before collection.
+
+### Information categories
+
+| Personal information | Accounts and financial data | Corporate and technical data |
+|---|---|---|
+| Contact details | Email addresses | Internal documents |
+| Government IDs | Passwords | Source code |
+| Health records | Payment cards | API keys and tokens |
+| Location data | Banking records | Browsing activity |
+
+Categories describe information mentioned in a finding. Query wording alone does not assign a label. See the [query registry guide](docs/query-coverage.md).
+
+## Quick start
+
+**Requirements:** Python 3.11+ and Docker Desktop with Linux containers running. Tor is included in the pinned Robin image. A model API key is not required for the current search-only workflow.
+
+### 1. Set up Robin
+
+```bash
+git clone https://github.com/Derick12345678/robin-data-collection.git
+cd robin-data-collection
+
+python3 scripts/robin.py prepare
+python3 scripts/robin.py pull
+python3 scripts/robin.py up
+python3 scripts/collect.py doctor --pilot
+```
+
+If Tor is still starting, wait and run `doctor` again. For Windows/WSL instructions, see the [setup guide](docs/robin-setup.md).
+
+### 2. Select and run a research batch
+
+```bash
+python3 scripts/collect.py queries
+python3 scripts/collect.py configure --families emails passwords --hours 1
+python3 scripts/collect.py doctor
+python3 scripts/collect.py run --run-id study-batch-01
+```
+
+`configure` selects a batch and sets its collection window; it does not start searches. The checked-in queries are disabled until you configure them. Use a new run ID for each new batch.
+
+### 3. Review and analyze
+
+Open the private source index, review each finding, and record its categories, source type, and confidence. Statistics count unique candidate pages with **manually reviewed categories**.
+
+Follow the [collection and review walkthrough](docs/quick-start.md) for review commands, recovery, and troubleshooting.
+
+## Research outputs
+
+Each run saves its files under `outputs/live/<run-id>/`.
+
+| File | What it gives you |
+|---|---|
+| `sources.private.csv` | Website links matched to query and finding IDs — **keep private** |
+| `observations.review.jsonl` | Structured findings, category suggestions, and review history |
+| `analysis.candidate.csv` | A table of findings with effective labels and review status |
+| `analysis.metrics.json` | Category percentages, co-occurrence, and source-type counts |
+| `manifest.json` | Collection settings, attempts, and engine coverage |
+| `quality.json` | Missing fields, review counts, duplicates, and diagnostics |
+
+> [!NOTE]
+> The current collector uses search-result metadata. It does not download leaked datasets or establish how a breach happened. Search coverage is incomplete, and the final dataset still requires review before sharing.
+
+> [!IMPORTANT]
+> Original titles and excerpts are withheld. Source URLs may contain identifiers: keep the private source index, database, API keys, and collected results out of Git and public reports.
+
+## Documentation
+
+| Guide | Use it for |
+|---|---|
+| [Quick start](docs/quick-start.md) | Collecting, reviewing, and measuring findings |
+| [Setup](docs/robin-setup.md) | Docker, Windows/WSL, and local configuration |
+| [Query coverage](docs/query-coverage.md) | Search families and sampling choices |
+| [Data dictionary](docs/data-dictionary.md) | Understanding labels and exported fields |
+| [Live collection](docs/live-collection.md) | Recovery, source handling, and review details |
+| [Collection limits](docs/collection-limits.md) | Request, timeout, and result budgets |
+| [Architecture](docs/architecture.md) | How the components fit together |
+| [Offline demo](docs/offline-demo.md) | Trying the pipeline with synthetic data |
+
+## Development
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-export COLLECTION_HMAC_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-robin-collect --input examples/findings.synthetic.json --db data/demo-v2.sqlite --run-id demo-v2
 python -m unittest discover -s tests -v
 ```
 
-Run both Python and SQLite inside WSL when the project lives in the WSL filesystem;
-Windows access through a network path can interfere with SQLite locking.
+Tests use synthetic fixtures and do not require Tor, API keys, or live searches. See [Contributing](CONTRIBUTING.md) and the [research roadmap](docs/research-next-steps.md).
 
-Keep the generated key in your team's secret manager for repeat collection with
-that database. A new key is rejected for an existing database. `.env.example`
-is documentation only; this project does not automatically load `.env` files.
+---
 
-The demo produces two findings from three synthetic inputs. Inspect
-`outputs/demo-v2_findings_sanitized_candidate.csv` and `outputs/demo-v2_quality.json`.
-Generated files and the local database are ignored by Git. For another run, use
-a new run ID. Identical observations reuse the existing finding while preserving
-each run's matches. Reusing a run ID is rejected to avoid overwriting provenance.
-
-## Structure
-
-```text
-config/queries.json             Versioned scope, query, and limit template
-src/robin_collect/
-  adapters.py                   Offline input and bounded live adapter contract
-  live_adapter.py               Disposable Docker/MCP capture transport
-  collection.py                 Durable collection/recovery and artifacts
-  collection_store.py           Run, attempt, snapshot, and review storage
-  observations.py               Structured-only privacy and source identity
-  cli.py                        Offline import command
-  normalize.py                  Text and URL normalization
-  sanitize.py                   Baseline redaction and spreadsheet formula defense
-  storage.py                    SQLite schema
-  pipeline.py                   Transactional processing and candidate export
-examples/                       Synthetic input only
-tests/                         Pipeline and sanitization checks
-docs/                          Architecture, input format, dictionary, and roadmap
-data/                          Ignored working data
-outputs/                       Ignored exports and quality reports
-.github/                        CI and team templates
-```
-
-## Team workflow
-
-1. Agree on the scope and sanitization policy in `config/queries.json` and
-   `docs/sanitization-policy.md` before collecting real material.
-2. Divide implementation using `docs/implementation-plan.md`.
-3. Work in branches and submit pull requests using the provided template.
-4. Require CI and a second team member's review for query, schema, or sanitization changes.
-5. Keep datasets in a controlled shared destination separate from source control.
-
-See [Contributing](CONTRIBUTING.md), [architecture](docs/architecture.md),
-[input format](docs/input-format.md), and [data dictionary](docs/data-dictionary.md).
-
-## Dataset review
-
-All exported records are `pending_review`. The exporter creates a **candidate**,
-not an approval or guarantee of anonymization. Regex rules do not reliably find
-names, physical addresses, all secrets, or contextual identifiers. Review relevance,
-near duplicates, and residual sensitive information before distributing a dataset.
-The offline CSV and live review JSONL use HMAC source IDs. The separately named
-`sources.private.csv` contains source URLs for internal review. Query text is not exported.
-
-## Upstream
-
-Robin is maintained independently at https://github.com/apurvsinghgautam/robin.
-This repository does not bundle Robin or claim affiliation. Pin and verify the
-chosen release and inspect its MCP schemas when implementing the live adapter.
-No project license has been chosen yet; the team should agree on one before
-external redistribution.
+<div align="center">
+  <p>Built with <a href="https://github.com/apurvsinghgautam/robin">Robin</a> by Apurv Singh Gautam and contributors.</p>
+  <sub>Independent research project. No affiliation with Robin's maintainers. A project license has not yet been selected.</sub>
+</div>
