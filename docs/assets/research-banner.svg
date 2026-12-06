@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="280" viewBox="0 0 1200 280" role="img" aria-labelledby="title desc">
+  <title id="title">Robin Data Collection</title>
+  <desc id="desc">A dark blue research banner with a connected network of source, review, and analysis nodes.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0b1224"/><stop offset="1" stop-color="#112c49"/></linearGradient>
+    <linearGradient id="accent" x1="0" x2="1"><stop stop-color="#38bdf8"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0V32" fill="none" stroke="#93c5fd" stroke-opacity=".055"/></pattern>
+  </defs>
+  <rect width="1200" height="280" rx="24" fill="url(#bg)"/>
+  <rect width="1200" height="280" rx="24" fill="url(#grid)"/>
+  <rect x="50" y="45" width="5" height="191" rx="2.5" fill="url(#accent)"/>
+  <g font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif">
+    <text x="80" y="67" font-size="12" font-weight="600" letter-spacing="3" fill="#67d9ed">DARK WEB · MEASUREMENT STUDY</text>
+    <text x="77" y="126" font-size="48" font-weight="750" letter-spacing="-1.5" fill="#f1f5f9">ROBIN</text>
+    <text x="80" y="169" font-size="30" font-weight="400" letter-spacing="5" fill="#c4d9ed">DATA COLLECTION</text>
+    <text x="80" y="214" font-size="17" fill="#93adc8">From search results to reviewed research.</text>
+    <g stroke="#38bdf8" stroke-opacity=".35" stroke-width="1.5" fill="none">
+      <path d="M790 87L924 140L1070 80M790 193L924 140L1070 201M924 140L1106 140M924 140L943 46M924 140L950 239"/>
+      <circle cx="924" cy="140" r="65" stroke-opacity=".12"/>
+      <circle cx="924" cy="140" r="90" stroke-opacity=".07"/>
+    </g>
+    <g fill="#0d2239" stroke="#3f6c90" stroke-width="1.5">
+      <rect x="727" y="64" width="126" height="46" rx="13"/>
+      <rect x="727" y="170" width="126" height="46" rx="13"/>
+      <rect x="1007" y="57" width="126" height="46" rx="13"/>
+      <rect x="1007" y="178" width="126" height="46" rx="13"/>
+    </g>
+    <g fill="#b8d5ec" font-size="12" font-weight="600" text-anchor="middle" letter-spacing="1">
+      <text x="790" y="92">SOURCES</text><text x="790" y="198">EVIDENCE</text>
+      <text x="1070" y="85">CATEGORIES</text><text x="1070" y="206">FINDINGS</text>
+    </g>
+    <circle cx="924" cy="140" r="35" fill="#102c43" stroke="url(#accent)" stroke-width="2"/>
+    <path d="M909 140l10 10 20-22" fill="none" stroke="#67e8d0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <g fill="#38bdf8"><circle cx="943" cy="46" r="4"/><circle cx="950" cy="239" r="4"/><circle cx="1106" cy="140" r="4"/></g>
+  </g>
+</svg>
