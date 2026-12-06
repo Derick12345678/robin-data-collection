@@ -6,11 +6,20 @@ import json
 import re
 from .normalize import normalize_text, normalize_url
 from .sanitize import sanitize
-from .taxonomy import mentioned_categories, validate_categories, has_denial_or_uncertainty, SOURCE_TYPES
+from .taxonomy import mentioned_categories, validate_categories, SOURCE_TYPES
 from .evidence import excerpt, redact_excerpt, source_hint, FETCH_STATUSES, MAX_EXCERPT
 from .diagnostics import validate_diagnostics
+from .relevance import assess_relevance, CONTEXTS
 
-POLICY_VERSION = "sensitive-information-4-private-evidence"
+POLICY_VERSION = "sensitive-information-5-contextual-evidence"
+
+
+def explanation(categories, context, *, legacy=False):
+    if legacy:
+        return ('Keyword mentions: ' + ', '.join(categories) + '. Unverified; review context.') if categories else 'No information-category keywords found.'
+    if categories:
+        return 'Context: ' + context + '. Supported category mentions: ' + ', '.join(categories) + '. Unverified; review context.'
+    return 'Context: ' + context + '. No information categories supported by an exposure or data-sale claim.'
 
 
 def pseudonym(key, kind, value):
@@ -37,7 +46,7 @@ def validate_entities(entities):
     return entities
 
 
-def classify(text, published, window_start, lookback_days):
+def classify(text, published, window_start, lookback_days, assessment=None):
     lowered = text.casefold()
     # Only finite, pre-defined outputs can persist. Hints are not authenticity findings.
     if re.search(r"\b(?:password|passwd|api[_ -]?key|token)\s*[:=]\s*\S+", text, re.I):
@@ -53,19 +62,10 @@ def classify(text, published, window_start, lookback_days):
                 return "needs_review", "publication_date_uncertain", "unknown", "uncertain"
         except (ValueError, AttributeError):
             return "needs_review", "publication_date_uncertain", "unknown", "uncertain"
-    exposure = bool(re.search(r"\b(?:breach|leak|leaked|exposure|exposed|stolen)\b", lowered))
-    sale = bool(re.search(r"\b(?:sale|selling|sell|offering|advertis(?:e|ing|ement))\b", lowered))
-    information = mentioned_categories(text)
     subject = bool(re.search(r"\b(?:company|corporate|organization|organizational|database|customer|employee|hospital|university|retail|business)\b", lowered))
     category = "database" if "database" in lowered else "customer_data" if "customer" in lowered else "organizational_data" if subject else "unknown"
-    if (exposure or sale) and (subject or information):
-        if has_denial_or_uncertainty(text):
-            return "needs_review", "claim_denied_or_uncertain", category, "known" if published else "unknown"
-        reason = "organizational_exposure_claim_unverified" if subject else "information_exposure_claim_unverified"
-        return "candidate", reason, category, "known" if published else "unknown"
-    if re.search(r"\b(?:welcome|directory|advertise|advertising)\b", lowered) and not exposure and not information:
-        return "rejected", "generic_advertising", category, "known" if published else "unknown"
-    return "needs_review", "insufficient_context", category, "known" if published else "unknown"
+    assessment = assessment or assess_relevance(text)
+    return assessment['decision'], assessment['reason'], category, 'known' if published else 'unknown'
 
 
 def observation(row, query_id, key, collected_at, window_start, entities=None, lookback_days=90):
@@ -81,18 +81,21 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
     source = pseudonym(key, "source", url)
     # fetch_description has already extracted page prose. Do not parse visible
     # entity-decoded strings such as "<category>" as markup a second time.
+    page_context = '\n'.join(normalize_text(line) for line in page.splitlines() if line.strip())
     page = normalize_text(page)
     content = json.dumps([title, snippet, page] if page else [title, snippet], ensure_ascii=False)
     content_id = pseudonym(key, "content", content)
     identity = pseudonym(key, "observation", source + "\0" + content_id)
     text = title + " " + snippet + " " + page
-    information = mentioned_categories(text)
+    mentions = mentioned_categories(text)
+    assessment = assess_relevance(title, page_context or snippet)
+    information = assessment['information_categories']
     _, categories = sanitize(text)
     organizations = []
     for canonical, aliases in entities.items():
         if any(re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text, re.I) for alias in aliases):
             organizations.append(pseudonym(key, "organization", normalize_text(canonical).casefold()))
-    decision, reason, category, date_status = classify(text, row.get("publication_date"), window_start, lookback_days)
+    decision, reason, category, date_status = classify(text, row.get("publication_date"), window_start, lookback_days, assessment)
     # Withhold ALL original free text, not just regex matches. Unknown names,
     # addresses, secrets, source handles, and exposed records cannot leak through.
     safe_title = "Source observation [TITLE_" + pseudonym(key, "title", title) + "]"
@@ -106,7 +109,14 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
         "organization_detection": "registry_match" if organizations else "unknown",
         "research_category": category, "source_type": "unknown", "language": "unknown",
         "information_categories": information,
-        "classification_basis": "keyword_mentions" if information else "no_category_evidence",
+        "mentioned_information_categories": mentions,
+        "claim_context": assessment['context'],
+        "category_evidence_basis": {
+            frozenset(): 'none', frozenset({'title'}): 'search_title',
+            frozenset({'description'}): 'description',
+            frozenset({'title','description'}): 'title_and_description',
+        }[frozenset(assessment['category_evidence_sources'])],
+        "classification_basis": "contextual_mentions" if information else "no_category_evidence",
         "relevance_decision": decision, "relevance_reason": reason,
         "publication_date_status": date_status, "source_claimed_publication_date": datetime.fromisoformat(row["publication_date"].replace("Z", "+00:00")).isoformat() if date_status == "known" else None,
         "snippet_available": bool(snippet), "snippet_sanitized": "[TEXT_WITHHELD]" if snippet else "",
@@ -119,12 +129,14 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
     record.update(page_fetch_status=row.get('page_fetch_status', 'not_attempted'),
                   evidence_basis='page_description' if page else 'search_snippet' if snippet else 'search_title',
                   evidence_truncated=bool(row.get('evidence_truncated', False)),
-                  source_type_hint=source_hint(text),
-                  classification_explanation=('Keyword mentions: ' + ', '.join(information) + '. Unverified; review context.') if information else 'No information-category keywords found.',
+                  source_type_hint=source_hint(text) if assessment['context'] in {'exposure_claim','data_sale','related_discussion','uncertain'} else 'unknown',
+                  fetch_priority_reason=row.get('fetch_priority_reason','not_ranked'),
+                  page_fetch_rank=row.get('page_fetch_rank',0),
+                  classification_explanation=explanation(information,assessment['context']),
                   private_evidence=None)
     if row.get('evidence_enabled'):
         record['private_evidence'] = {'title': redact_excerpt(title, entities, 200),
-                                      'excerpt': excerpt(page or snippet, entities)}
+                                      'excerpt': excerpt(page_context or snippet, entities, title=title)}
     return record
 
 
@@ -148,6 +160,7 @@ def capture_observations(rows, query_id, key, window_start, entities, lookback_d
 
 
 SAFE_KEYS = {
+    'mentioned_information_categories', 'claim_context', 'category_evidence_basis', 'fetch_priority_reason', 'page_fetch_rank',
     'page_fetch_status', 'evidence_basis', 'evidence_truncated', 'source_type_hint',
     'classification_explanation', 'private_evidence',
     'information_categories',
@@ -187,15 +200,22 @@ def validate_observation(record, query_id):
     # Legacy metadata can lack category hints. Never invent labels from query IDs.
     if isinstance(record, dict):
         record = dict(record)
-        if 'information_categories' not in record:
-            record['classification_explanation'] = 'No information-category keywords found.'
+        missing_categories = 'information_categories' not in record
         record.setdefault('information_categories', [])
+        record.setdefault('mentioned_information_categories', record['information_categories'])
+        record.setdefault('claim_context','legacy_unassessed')
+        record.setdefault('category_evidence_basis','legacy_unassessed' if record.get('policy_version')!=POLICY_VERSION else 'none')
+        record.setdefault('fetch_priority_reason','not_ranked')
+        record.setdefault('page_fetch_rank',0)
         record.setdefault('classification_basis', 'no_category_evidence')
         record.setdefault('page_fetch_status', 'not_attempted')
         record.setdefault('evidence_basis', 'search_title')
         record.setdefault('evidence_truncated', False)
         record.setdefault('source_type_hint', 'unknown')
-        record.setdefault('classification_explanation', ('Keyword mentions: ' + ', '.join(record['information_categories']) + '. Unverified; review context.') if isinstance(record['information_categories'],list) and all(isinstance(x,str) for x in record['information_categories']) and record['information_categories'] else 'No information-category keywords found.')
+        if missing_categories:
+            record.pop('classification_explanation',None)
+        if 'classification_explanation' not in record:
+            record['classification_explanation']=explanation(validate_categories(record['information_categories']),str(record['claim_context']),legacy=record.get('policy_version')!=POLICY_VERSION)
         record.setdefault('private_evidence', None)
     if not isinstance(record,dict) or set(record)!=SAFE_KEYS or record['query_id']!=query_id:
         raise ValueError('Invalid observation contract')
@@ -204,7 +224,13 @@ def validate_observation(record, query_id):
     if not isinstance(record['title_sanitized'],str) or not re.fullmatch(r'Source observation \[TITLE_[0-9a-f]{64}\]',record['title_sanitized']):raise ValueError('Unsafe title')
     if not isinstance(record['summary_sanitized'],str) or record['summary_sanitized'] not in {'Possible organizational exposure claim; unverified.','Possible sensitive-information exposure claim; unverified.','Insufficient source context for an exposure finding.','Excluded under collection criteria.'}:raise ValueError('Unsafe summary')
     record['information_categories'] = validate_categories(record['information_categories'])
-    expected_explanation = ('Keyword mentions: ' + ', '.join(record['information_categories']) + '. Unverified; review context.') if record['information_categories'] else 'No information-category keywords found.'
+    record['mentioned_information_categories'] = validate_categories(record['mentioned_information_categories'])
+    legacy = record['policy_version'] != POLICY_VERSION
+    if not isinstance(record['claim_context'],str) or record['claim_context'] not in set(CONTEXTS) | ({'legacy_unassessed'} if legacy else set()):
+        raise ValueError('Invalid claim context')
+    if not legacy and not set(record['information_categories']) <= set(record['mentioned_information_categories']):
+        raise ValueError('Supported categories must be mentioned in the source')
+    expected_explanation = explanation(record['information_categories'],record['claim_context'],legacy=legacy)
     if record['classification_explanation'] != expected_explanation:
         raise ValueError('Unsafe classification explanation')
     evidence = record['private_evidence']
@@ -215,7 +241,7 @@ def validate_observation(record, query_id):
             value = evidence[name]
             if not isinstance(value, str) or len(value) > limit or redact_excerpt(value, limit=limit) != value:
                 raise ValueError('Unredacted private evidence')
-    expected_basis = 'keyword_mentions' if record['information_categories'] else 'no_category_evidence'
+    expected_basis = ('keyword_mentions' if legacy else 'contextual_mentions') if record['information_categories'] else 'no_category_evidence'
     if record['classification_basis'] != expected_basis:
         raise ValueError('Inconsistent category evidence')
     if not isinstance(record['snippet_sanitized'],str) or record['snippet_sanitized'] not in {'','[TEXT_WITHHELD]'}:raise ValueError('Unsafe excerpt')
@@ -226,16 +252,20 @@ def validate_observation(record, query_id):
     allowed={
         'organization_detection':{'registry_match','unknown'},'research_category':{'database','customer_data','organizational_data','unknown'},
         'source_type':{'unknown'},'language':{'unknown'},'relevance_decision':{'candidate','rejected','needs_review'},
-        'relevance_reason':{'disallowed_content','out_of_date','publication_date_uncertain','organizational_exposure_claim_unverified','information_exposure_claim_unverified','claim_denied_or_uncertain','generic_advertising','insufficient_context'},
+        'relevance_reason':{'disallowed_content','out_of_date','publication_date_uncertain','organizational_exposure_claim_unverified','information_exposure_claim_unverified','claim_denied_or_uncertain','generic_advertising','insufficient_context','service_offer_not_data','support_or_setup_not_exposure'},
         'publication_date_status':{'known','unknown','uncertain'},'review_status':{'pending_review'},
-        'privacy_mode':{'structured_with_private_sources'},'policy_version':{POLICY_VERSION, 'sensitive-information-3-category-hints'},'source_capture':{'before_mcp_listing_truncation'},
+        'privacy_mode':{'structured_with_private_sources'},'policy_version':{POLICY_VERSION, 'sensitive-information-3-category-hints','sensitive-information-4-private-evidence'},'source_capture':{'before_mcp_listing_truncation'},
         'page_fetch_status':FETCH_STATUSES, 'evidence_basis':{'search_title', 'search_snippet', 'page_description'},
         'source_type_hint':set(SOURCE_TYPES),
+        'fetch_priority_reason':{'not_ranked','exposure_claim','data_listing','category_context','unknown_context','directory_or_service'},
+        'category_evidence_basis':{'none','search_title','description','title_and_description','legacy_unassessed'},
     }
     for name,values in allowed.items():
         if not isinstance(record[name],str) or record[name] not in values:raise ValueError('Invalid structured field')
     for name in ['snippet_available','listing_title_truncated','listing_url_truncated','raw_url_persisted','evidence_truncated']:
         if type(record[name]) is not bool:raise ValueError('Invalid flag')
+    if type(record['page_fetch_rank']) is not int or not 0<=record['page_fetch_rank']<=100:
+        raise ValueError('Invalid page selection rank')
     url = record['source_url']
     if not isinstance(url, str) or len(url) > 100_000 or any(ord(c) < 32 or ord(c) == 127 for c in url):
         raise ValueError('Invalid source URL')

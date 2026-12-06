@@ -299,7 +299,7 @@ class CollectionStore:
         return result
 
     def review(self, observation_id, decision, reason, reviewer, run_id, *, information_categories=None, source_type=None, classification_confidence=None):
-        if decision not in {'candidate','rejected','needs_review'} or reason not in {'insufficient_context','unrelated','generic_advertising','out_of_date','disallowed_content','requires_source_review','consistent_with_scope'}:
+        if decision not in {'candidate','rejected','needs_review'} or reason not in {'insufficient_context','unrelated','generic_advertising','out_of_date','disallowed_content','requires_source_review','consistent_with_scope','service_offer_not_data','support_or_setup_not_exposure'}:
             raise ValueError("Unsupported review decision/reason")
         if not reviewer.isascii() or not reviewer.replace('-','').replace('_','').isalnum() or len(reviewer)>40:
             raise ValueError("Use an opaque reviewer ID")

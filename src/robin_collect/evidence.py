@@ -7,11 +7,14 @@ from urllib.parse import urlsplit, unquote
 from .normalize import normalize_text, normalize_url
 from .sanitize import RULES
 from .taxonomy import mentioned_categories
+from .relevance import assess_relevance
 
 FETCH_STATUSES = {'not_attempted', 'fetched', 'empty', 'blocked_url', 'redirect_blocked',
                   'http_error', 'unsupported_content', 'fetch_failed', 'budget_exhausted',
                   'deadline_exhausted'}
 MAX_EXCERPT = 1200
+FETCH_PRIORITY_REASONS = {'not_ranked', 'exposure_claim', 'data_listing',
+                          'category_context', 'unknown_context', 'directory_or_service'}
 
 
 def allowed_page_url(url):
@@ -79,11 +82,51 @@ def redact_excerpt(text, entities=None, limit=MAX_EXCERPT):
     return normalize_text(text)[:limit].rstrip()
 
 
-def excerpt(text, entities=None):
-    # Prefer sentences mentioning categories, keeping some surrounding prose.
+def excerpt(text, entities=None, *, title=''):
+    # Keep the claim and its qualifiers ahead of support/contact boilerplate.
     parts = [p.strip() for p in re.split(r'(?<=[.!?])\s+|[\r\n]+', text) if p.strip()]
-    relevant = [p for p in parts if mentioned_categories(p)]
-    return redact_excerpt(' '.join((relevant or parts)[:4]), entities)
+    if not parts:
+        return ''
+    assessment = assess_relevance(title, text)
+    supported = assessment['evidence_sentences']
+    # A title-only claim must not replace the actual description or manufacture
+    # an excerpt. Include title anchors only when prose also supports the claim.
+    selection = supported if any(sentence in text for sentence in supported) else parts
+    return redact_excerpt(' '.join(selection[:4]), entities)
+
+
+def page_priority(row):
+    """Order inspection by result metadata, never assign research labels here.
+
+    A datastore-like name just earns an earlier inspection. It is not evidence
+    of an exposure, ownership of records, or any information category.
+    """
+    from .sanitize import PlainText
+    def text(value):
+        parser = PlainText()
+        parser.feed(value)
+        parser.close()
+        return normalize_text(' '.join(parser.parts))
+
+    title, snippet = text(row.get('title', '')), text(row.get('snippet', ''))
+    assessment = assess_relevance(title, snippet)
+    if assessment['context'] in {'exposure_claim', 'data_sale', 'related_discussion', 'uncertain'} and assessment['evidence_sentences']:
+        return 0, 'exposure_claim'
+    # Prefer a possible record marketplace over generic service landing pages.
+    # This also recognizes compound names, but remains selection metadata only.
+    if (re.search(r'(?:databases?|data[ -]?sets?|records?|data)', title, re.I)
+            and re.search(r'\b(?:store|shop|market(?:place)?|listing|for sale)\b', title, re.I)
+            and assessment['context'] not in {'service_offer', 'support_or_setup', 'directory'}):
+        return 1, 'data_listing'
+    low_context = assessment['context'] in {'service_offer', 'support_or_setup', 'directory'}
+    low_title = bool(re.search(
+        r'\b(?:director(?:y|ies)|catalog(?:ue)?|web hosting|hosting service|hacking services?|hackers? for hire|spyware|remote access trojan|rat for)\b',
+        title, re.I))
+    if low_context or low_title:
+        return 4, 'directory_or_service'
+    if mentioned_categories(title + ' ' + snippet):
+        return 2, 'category_context'
+    return 3, 'unknown_context'
 
 
 def source_hint(text):
@@ -162,17 +205,25 @@ def capture_with_evidence(rows, query_id, key, start, entities, lookback, limits
             continue
         working.append(candidate)
     attempts = 0
+    ranked = sorted(enumerate(working), key=lambda item: (page_priority(item[1])[0], item[0]))
+    for rank, (_, row) in enumerate(ranked, 1):
+        row['page_fetch_rank'] = rank
+        row['fetch_priority_reason'] = page_priority(row)[1]
 
     def save():
         records, invalid = capture_observations(working, query_id, key, start, entities, lookback)
         checkpoint({'observations': records, 'invalid_locator_count': invalid_sources + invalid, 'page_fetch_attempts': attempts})
 
     save()
-    for row in working:
+    # Only dispatch order changes; checkpoints retain every result in its
+    # original order, including low-priority and budget-exhausted rows.
+    for _, row in ranked:
         url = row.get('link', '')
+        assessment = assess_relevance(row.get('title', ''), row.get('snippet', ''))
         if not allowed_page_url(url):
             row['page_fetch_status'] = 'blocked_url'
-        elif row.get('snippet') and mentioned_categories(row.get('title', '') + ' ' + row['snippet']):
+        elif (row.get('snippet') and assessment['information_categories']
+              and 'description' in assessment['category_evidence_sources']):
             continue
         elif attempts >= budget:
             row['page_fetch_status'] = 'budget_exhausted'

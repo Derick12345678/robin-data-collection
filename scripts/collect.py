@@ -82,7 +82,7 @@ def main(argv=None):
             if args.action=='resume' and not args.run_id:parser.error('resume requires --run-id')
             result=collect(ROOT,args.run_id,args.pilot,args.action=='resume')
             result={key:result[key] for key in ('run_id','status','csv_file','csv_rows',
-                    'rows_with_excerpts','page_fetch_attempts','data_readiness','review_required',
+                    'rows_with_excerpts','rows_with_relevant_evidence','page_fetch_attempts','data_readiness','review_required',
                     'failed_queries','capture_warnings')}
         else:
             if not args.run_id:parser.error('export/review requires --run-id')

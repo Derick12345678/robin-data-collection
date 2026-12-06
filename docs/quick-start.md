@@ -49,7 +49,8 @@ It does not restart timed-out or uncertain queries indefinitely.
 ## Inspect saved sources and record labels
 
 Open `outputs/csv/<run-id>.csv`. Read the redacted title, evidence excerpt,
-category explanation and retrieval status next to each source link. Review context
+category explanation, claim context, page priority and retrieval status next to
+each source link. Raw keyword mentions are separate from supported labels. Review context
 in your research environment where necessary. URLs may change or disappear and
 are not proof of authentic breaches.
 

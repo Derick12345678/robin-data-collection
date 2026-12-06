@@ -1,5 +1,5 @@
 {
-  "version": "1.4",
+  "version": "1.5",
   "status": "approved",
   "research_domain": "Dark-web mentions and advertisements of personal and corporate information",
   "scope": {
@@ -101,7 +101,7 @@
     "limit_policy": "Enforce every applicable limit; stop extracted text at whichever byte or character cap is reached first."
   },
   "sanitization": {
-    "policy_version": "sensitive-information-4-private-evidence",
+    "policy_version": "sensitive-information-5-contextual-evidence",
     "implementation_status": "Live collection retains short redacted descriptions and normalized URLs in a private CSV; public audit fields remain structured. Redaction is best effort and requires human review.",
     "apply_to": [
       "titles",
