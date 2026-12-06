@@ -7,6 +7,7 @@ import re
 import subprocess
 from .deployment import docker_binary, project_path
 from .observations import validate_outcome
+from .diagnostics import safe_diagnostics
 
 
 def script_module(root, name):
@@ -46,7 +47,7 @@ class MCPDockerTransport:
             if not re.fullmatch(r'[0-9a-f]{12,64}',ui):raise RuntimeError('UI unavailable')
             payload=(self.root/'deploy/collect_probe.py').read_text(encoding='utf-8')
             pilot_source=(self.root/'deploy/pilot_probe.py').read_text(encoding='utf-8')
-            modules={name:(self.root/'src/robin_collect'/name).read_text(encoding='utf-8') for name in ['__init__.py','normalize.py','sanitize.py','observations.py','limits.py','taxonomy.py','evidence.py']}
+            modules={name:(self.root/'src/robin_collect'/name).read_text(encoding='utf-8') for name in ['__init__.py','normalize.py','sanitize.py','observations.py','limits.py','taxonomy.py','evidence.py','diagnostics.py']}
             request={'config':context['config'],'key':context['key'],'entities':context['entities'],
                 'query_id':query['id'],'operation_deadline_utc':context['operation_deadline_utc'],
                 'modules':modules,'pilot_source':pilot_source,'aggregate_source':self._aggregate_source(),
@@ -58,14 +59,22 @@ class MCPDockerTransport:
             result=subprocess.run([self.docker,'start','--attach','--interactive',name],input=json.dumps(request),text=True,encoding='utf-8',capture_output=True,timeout=remaining+20)
             if result.returncode:raise RuntimeError('Capture process failed')
             outcome=json.loads(result.stdout)
-        except (TimeoutError,subprocess.TimeoutExpired):
-            outcome={'status':'timed_out','code':'container_deadline','observations':[],'returned_count':None}
-        except Exception:
-            outcome={'status':'failed','code':'transport_failed','observations':[],'returned_count':None}
+        except (TimeoutError,subprocess.TimeoutExpired) as error:
+            outcome={'status':'timed_out','code':'container_deadline','observations':[],'returned_count':None,
+                     'diagnostics':safe_diagnostics(error,'transport')}
+        except Exception as error:
+            outcome={'status':'failed','code':'transport_failed','observations':[],'returned_count':None,
+                     'diagnostics':safe_diagnostics(error,'transport')}
         finally:
             cleanup=self.cleanup(context['container_name'])
         outcome['cleanup_confirmed']=cleanup
-        return validate_outcome(outcome,context['config']['limits']['results_per_query'],query['id'])
+        try:
+            return validate_outcome(outcome,context['config']['limits']['results_per_query'],query['id'])
+        except (ValueError,TypeError) as error:
+            return validate_outcome({'status':'failed','code':'capture_failed','observations':[],
+                'returned_count':None,'cleanup_confirmed':cleanup,
+                'diagnostics':safe_diagnostics(error,'outcome_validation')},
+                context['config']['limits']['results_per_query'],query['id'])
 
     def _aggregate_source(self):
         # Extract a trusted function from the repository, not from source pages.

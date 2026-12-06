@@ -8,6 +8,7 @@ from .normalize import normalize_text, normalize_url
 from .sanitize import sanitize
 from .taxonomy import mentioned_categories, validate_categories, has_denial_or_uncertainty, SOURCE_TYPES
 from .evidence import excerpt, redact_excerpt, source_hint, FETCH_STATUSES, MAX_EXCERPT
+from .diagnostics import validate_diagnostics
 
 POLICY_VERSION = "sensitive-information-4-private-evidence"
 
@@ -78,7 +79,9 @@ def observation(row, query_id, key, collected_at, window_start, entities=None, l
     url = normalize_url(row.get("link") or row.get("url") or "")
     title, snippet = plain(title), plain(snippet)
     source = pseudonym(key, "source", url)
-    page = plain(page)
+    # fetch_description has already extracted page prose. Do not parse visible
+    # entity-decoded strings such as "<category>" as markup a second time.
+    page = normalize_text(page)
     content = json.dumps([title, snippet, page] if page else [title, snippet], ensure_ascii=False)
     content_id = pseudonym(key, "content", content)
     identity = pseudonym(key, "observation", source + "\0" + content_id)
@@ -134,7 +137,11 @@ def capture_observations(rows, query_id, key, window_start, entities, lookback_d
         try:
             if not (urlsplit(row.get('link','')).hostname or '').lower().endswith('.onion'):
                 raise ValueError('Not an onion source')
-            records.append(observation(row, query_id, key, collected, start, entities, lookback_days))
+            record = observation(row, query_id, key, collected, start, entities, lookback_days)
+            # A malformed source must not poison all the other rows in a batch.
+            # Keep the transport-level outcome validator strict; isolate source
+            # records while they are still being captured inside the container.
+            records.append(validate_observation(record, query_id))
         except (ValueError,TypeError,AttributeError):
             invalid += 1
     return records, invalid
@@ -257,6 +264,8 @@ def validate_outcome(outcome, cap, query_id):
     if status in {'completed','no_results'} and (count is None or len(records)>count):raise ValueError('Incomplete successful outcome')
     if status=='no_results' and (count!=0 or records):raise ValueError('Invalid empty result')
     result={'status':status,'code':code,'observations':records,'returned_count':count,'cleanup_confirmed':outcome.get('cleanup_confirmed') is True}
+    if 'diagnostics' in outcome:
+        result['diagnostics'] = validate_diagnostics(outcome['diagnostics'])
     coverage=outcome.get('coverage')
     if coverage is not None:
         names={'engines_queried','engines_answered','engines_empty','engines_failed','results_raw','results_after_dedup','results_kept','results_dropped_abuse'}

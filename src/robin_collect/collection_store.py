@@ -94,7 +94,7 @@ class CollectionStore:
             old = self.db.execute("SELECT value FROM collection_meta WHERE key='key_fingerprint'").fetchone()
             if old and old[0] != fingerprint:
                 raise ValueError("Database HMAC key mismatch")
-            self.db.execute("INSERT OR IGNORE INTO collection_meta VALUES('key_fingerprint',?)", (fingerprint,))
+            self.db.execute("INSERT OR IGNORE INTO collection_meta(key,value) VALUES('key_fingerprint',?)", (fingerprint,))
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -107,7 +107,9 @@ class CollectionStore:
 
     def create_run(self, run_id, config_hash, entities_hash, start, end, queries, limits, image):
         with self.db:
-            self.db.execute("INSERT INTO collection_runs VALUES(?,?,?,?,NULL,'running',?,?,?,?,?,?,?)",
+            # Older feature branches may have additional columns with defaults.
+            # Name only fields owned by this collector; preserve the existing schema.
+            self.db.execute("INSERT INTO collection_runs(run_id,config_hash,entities_hash,started,finished,status,window_start,window_end,query_ids,limits_json,image,collector_version,policy_version) VALUES(?,?,?,?,NULL,'running',?,?,?,?,?,?,?)",
                 (run_id, config_hash, entities_hash, utc(), start, end, json.dumps([q['id'] for q in queries]), json.dumps(limits), image, '0.3.0', POLICY_VERSION))
             for query in queries:
                 qhash = pseudonym(self.key, 'query', query['text'])
@@ -174,15 +176,15 @@ class CollectionStore:
                     evidence = item.pop('private_evidence', None)
                     if pseudonym(self.key, 'source', source_url) != item['source_pseudonym']:
                         raise ValueError('Source URL does not match source identity')
-                    self.db.execute('INSERT OR IGNORE INTO source_locations VALUES(?,?)',
+                    self.db.execute('INSERT OR IGNORE INTO source_locations(source_id,source_url) VALUES(?,?)',
                         (item['source_pseudonym'], source_url))
                     prior = self.db.execute("SELECT 1 FROM source_observations WHERE source_id=? AND observation_id<>?", (item['source_pseudonym'], item['observation_id'])).fetchone()
                     if prior:
                         self.db.execute("UPDATE source_observations SET change_review='requires_review' WHERE source_id=?", (item['source_pseudonym'],))
                     safe = json.dumps(item, sort_keys=True)
-                    self.db.execute("INSERT INTO source_observations VALUES(?,?,?,?,?,?,?) ON CONFLICT(observation_id) DO UPDATE SET first_collected=MIN(source_observations.first_collected,excluded.first_collected),last_collected=MAX(source_observations.last_collected,excluded.last_collected)", (item['observation_id'], item['source_pseudonym'], item['content_pseudonym'], safe, item['collected_at_utc'], item['collected_at_utc'], 'requires_review' if prior else 'none'))
+                    self.db.execute("INSERT INTO source_observations(observation_id,source_id,content_id,safe_json,first_collected,last_collected,change_review) VALUES(?,?,?,?,?,?,?) ON CONFLICT(observation_id) DO UPDATE SET first_collected=MIN(source_observations.first_collected,excluded.first_collected),last_collected=MAX(source_observations.last_collected,excluded.last_collected)", (item['observation_id'], item['source_pseudonym'], item['content_pseudonym'], safe, item['collected_at_utc'], item['collected_at_utc'], 'requires_review' if prior else 'none'))
                     if evidence is not None:
-                        self.db.execute('INSERT OR REPLACE INTO private_evidence VALUES(?,?,?)', (run_id,item['observation_id'], json.dumps(evidence)))
+                        self.db.execute('INSERT INTO private_evidence(run_id,observation_id,evidence_json) VALUES(?,?,?) ON CONFLICT(run_id,observation_id) DO UPDATE SET evidence_json=excluded.evidence_json', (run_id,item['observation_id'], json.dumps(evidence)))
                     self.db.execute("INSERT OR IGNORE INTO observation_matches(run_id,query_id,observation_id,collected_at,safe_json) VALUES(?,?,?,?,?)", (run_id, query_id, item['observation_id'], item['collected_at_utc'], safe))
             summary = {k:v for k,v in outcome.items() if k != 'observations'}
             self.db.execute("UPDATE collection_attempts SET state=?,finished_at=?,cleanup_confirmed=?,report_json=? WHERE run_id=? AND query_id=? AND attempt=?", (status, utc(), int(cleanup), json.dumps(summary), run_id, query_id, attempt))
@@ -267,7 +269,7 @@ class CollectionStore:
         code=code if isinstance(code,str) and code in codes else 'diagnostic_unavailable'
         exit_code=exit_code if type(exit_code) is int and exit_code in {0,1} else 1
         with self.db:
-            self.db.execute('INSERT OR REPLACE INTO collection_health VALUES(?,?,?,?)',(run_id,status,code,exit_code))
+            self.db.execute('INSERT INTO collection_health(run_id,status,code,exit_code) VALUES(?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,code=excluded.code,exit_code=excluded.exit_code',(run_id,status,code,exit_code))
 
     def source_locations(self, run_id):
         """Only return locators associated with this run, including legacy gaps."""
@@ -317,4 +319,4 @@ class CollectionStore:
             stamp=utc()
             values=(run_id,observation_id,decision,reason,reviewer,stamp,categories,source_type,classification_confidence)
             self.db.execute('INSERT INTO collection_review_events(run_id,observation_id,decision,reason,reviewer,reviewed_at,information_categories_json,source_type,classification_confidence) VALUES(?,?,?,?,?,?,?,?,?)',values)
-            self.db.execute('INSERT OR REPLACE INTO collection_reviews(run_id,observation_id,decision,reason,reviewer,reviewed_at,information_categories_json,source_type,classification_confidence) VALUES(?,?,?,?,?,?,?,?,?)',values)
+            self.db.execute('INSERT INTO collection_reviews(run_id,observation_id,decision,reason,reviewer,reviewed_at,information_categories_json,source_type,classification_confidence) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id,observation_id) DO UPDATE SET decision=excluded.decision,reason=excluded.reason,reviewer=excluded.reviewer,reviewed_at=excluded.reviewed_at,information_categories_json=excluded.information_categories_json,source_type=excluded.source_type,classification_confidence=excluded.classification_confidence',values)

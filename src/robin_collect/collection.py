@@ -21,6 +21,7 @@ from .observations import validate_entities, pseudonym, POLICY_VERSION
 from .sanitize import csv_safe
 from .errors import CollectionError
 from .analysis import summarize
+from .diagnostics import safe_diagnostics
 
 
 def prepare(root):
@@ -194,12 +195,15 @@ def collect(root,run_id=None,pilot=False,resume=False,collector=None):
                              'page_fetch_budget':store.page_budget(run_id,query['id'],number)}
                     # Unexpected interruption leaves the reserved attempt in flight;
                     # resume first cleans it up and marks it uncertain, never refunds it.
+                    stage='collector_result'
                     try:
                         outcome=collector.collect(query,context)
+                        stage='store_completion'
                         store.complete(run_id,query['id'],number,outcome)
-                    except (ValueError,RuntimeError):
+                    except (ValueError,RuntimeError) as error:
                         cleanup=collector.cleanup(name)
-                        store.complete(run_id,query['id'],number,{'status':'failed','code':'capture_failed','observations':[],'returned_count':None,'cleanup_confirmed':cleanup})
+                        store.complete(run_id,query['id'],number,{'status':'failed','code':'capture_failed','observations':[],'returned_count':None,'cleanup_confirmed':cleanup,
+                            'diagnostics':safe_diagnostics(error,stage)})
                     state=store.query(run_id,query['id'])
                     if state['state']!='engines_unreachable' or state['attempts']>=1+policy.limits.max_retries:break
                     delay=min(policy.limits.retry_backoff_initial_seconds*2**(state['attempts']-1),policy.limits.retry_backoff_max_seconds)
@@ -357,7 +361,14 @@ def write_artifacts(root,store,run_id):
     _publish_artifacts(csv_directory,{run_id+'.csv':_csv_text(fields,csv_rows)})
     evidence_count=sum(bool(row['evidence_excerpt']) for row in csv_rows)
     readiness='ready_for_review' if evidence_count else 'insufficient_evidence'
+    failed_queries=[{'query_id':q['query_id'],'state':q['state'],'code':q['error_code'],
+                     'diagnostics':q['report'].get('diagnostics',[])} for q in manifest['queries']
+                    if q['state'] not in {'completed','no_results'}]
+    capture_warnings=[{'query_id':q['query_id'],'diagnostics':q['report']['diagnostics']}
+                      for q in manifest['queries'] if q['state']=='completed' and q['report'].get('diagnostics')]
+    if not csv_rows:
+        readiness='capture_failed' if failed_queries else 'no_search_results'
     return {'run_id':run_id,'status':manifest['status'],'output_directory':str(directory),
             'csv_file':str(csv_directory/(run_id+'.csv')),'csv_rows':len(csv_rows),
             'rows_with_excerpts':evidence_count,'page_fetch_attempts':manifest['page_fetch_attempts'],
-            'data_readiness':readiness,**quality}
+            'data_readiness':readiness,'failed_queries':failed_queries,'capture_warnings':capture_warnings,**quality}

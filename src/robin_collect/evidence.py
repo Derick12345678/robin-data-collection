@@ -5,7 +5,7 @@ import time
 from urllib.parse import urlsplit, unquote
 
 from .normalize import normalize_text, normalize_url
-from .sanitize import sanitize
+from .sanitize import RULES
 from .taxonomy import mentioned_categories
 
 FETCH_STATUSES = {'not_attempted', 'fetched', 'empty', 'blocked_url', 'redirect_blocked',
@@ -56,8 +56,16 @@ class DescriptionParser(HTMLParser):
 
 
 def redact_excerpt(text, entities=None, limit=MAX_EXCERPT):
-    """Best-effort private review text, explicitly NOT anonymized/public evidence."""
-    text, _ = sanitize(text)
+    """Redact already-extracted plain text without interpreting it as HTML again.
+
+    Observation capture parses source HTML before calling this function. Parsing
+    here as well would repeatedly decode entity-like text during validation and
+    make the collector reject its own output. This is still best-effort private
+    review text, not a guarantee of anonymization.
+    """
+    text = normalize_text(text)
+    for name, pattern in RULES:
+        text = pattern.sub(f'[{name.upper()}_REDACTED]', text)
     for canonical, aliases in (entities or {}).items():
         for name in [canonical, *aliases]:
             text = re.sub(r'(?<!\w)' + re.escape(name) + r'(?!\w)', '[ENTITY_REDACTED]', text, flags=re.I)
@@ -66,7 +74,9 @@ def redact_excerpt(text, entities=None, limit=MAX_EXCERPT):
     text = re.sub(r'\b(?:name|username|user|handle|address|ssn|iban|account|passport)\s*[:=]\s*[^;\n,]+', '[IDENTIFIER_REDACTED]', text, flags=re.I)
     text = re.sub(r'\b[A-Za-z0-9_+/=-]{24,}\b', '[IDENTIFIER_REDACTED]', text)
     text = re.sub(r'\b\d{4,}\b', '[NUMBER_REDACTED]', text)
-    return normalize_text(text)[:limit]
+    # Truncation can land on a space. Canonicalize the retained value, not only
+    # the full source, so a second validation pass does not change it.
+    return normalize_text(text)[:limit].rstrip()
 
 
 def excerpt(text, entities=None):
@@ -139,12 +149,23 @@ def capture_with_evidence(rows, query_id, key, start, entities, lookback, limits
                           budget, deadline, checkpoint, *, fetcher=fetch_description):
     """Checkpoint search results before fetching so a slow page cannot erase them."""
     from .observations import capture_observations
-    working = [{**row, 'evidence_enabled': True} for row in rows]
+    working = []
+    invalid_sources = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            invalid_sources += 1
+            continue
+        candidate = {**row, 'evidence_enabled': True}
+        records, invalid = capture_observations([candidate], query_id, key, start, entities, lookback)
+        if invalid or not records:
+            invalid_sources += 1
+            continue
+        working.append(candidate)
     attempts = 0
 
     def save():
         records, invalid = capture_observations(working, query_id, key, start, entities, lookback)
-        checkpoint({'observations': records, 'invalid_locator_count': invalid, 'page_fetch_attempts': attempts})
+        checkpoint({'observations': records, 'invalid_locator_count': invalid_sources + invalid, 'page_fetch_attempts': attempts})
 
     save()
     for row in working:

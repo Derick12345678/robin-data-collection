@@ -88,6 +88,12 @@ public reports; redaction does not guarantee anonymity.
 
 ## Common blockers
 
+For a run reporting `capture_failed` or zero CSV rows after a failure, see the
+[capture repair guide](capture-troubleshooting.md). The CLI now includes query
+error codes and safe exception locations; preserve the database and use a new
+pilot run ID after updating.
+
+
 | Code | Next step |
 |---|---|
 | no_enabled_queries / collection_dates_unset | Configure a batch, or use pilot mode |
