@@ -33,18 +33,41 @@ This project uses [Robin](https://github.com/apurvsinghgautam/robin) to collect 
 ## Research workflow
 
 ```mermaid
-flowchart LR
-    A["Define 30–50<br/>research searches"] --> B["Automatically run<br/>searches in Robin"]
-    B --> C["Collect<br/>results"]
-    C --> D["Remove duplicates<br/>and sensitive information"]
-    D --> E["Export research<br/>dataset as CSV"]
+flowchart TB
+    subgraph search["1. Choose and run searches"]
+        direction LR
+        A("Select a batch from<br/>51 registered queries") --> B("Search with Robin and Tor<br/>inside Docker")
+    end
 
-    classDef step fill:#e5f2ff,stroke:#b9d8f2,stroke-width:1.5px,color:#2489e8,rx:18,ry:18;
-    class A,B,C,D,E step;
+    subgraph capture["2. Collect into one CSV per run"]
+        direction LR
+        C("Prioritize promising pages<br/>and different websites") --> D("Read bounded descriptions<br/>and redact excerpts")
+        D --> E("Suggest categories from context<br/>Save links, evidence, queries and statuses")
+    end
+
+    subgraph research["3. Review and analyze after collection"]
+        direction LR
+        F("Review labels and exclusions<br/>Re-export the CSV") --> G("Analyze the CSV<br/>with Python and Pandas")
+        G --> H("Create charts<br/>and the research report")
+    end
+
+    search --> capture --> research
+
+    classDef collection fill:#e5f2ff,stroke:#93c5fd,stroke-width:1.5px,color:#1e3a8a;
+    classDef dataset fill:#ccfbf1,stroke:#5eead4,stroke-width:1.5px,color:#134e4a;
+    classDef review fill:#ede9fe,stroke:#c4b5fd,stroke-width:1.5px,color:#4c1d95;
+    class A,B,C,D collection;
+    class E dataset;
+    class F,G,H review;
+    style search fill:#f8fafc,stroke:#cbd5e1,color:#334155;
+    style capture fill:#f8fafc,stroke:#cbd5e1,color:#334155;
+    style research fill:#f8fafc,stroke:#cbd5e1,color:#334155;
     linkStyle default stroke:#94a3b8,stroke-width:1.5px;
 ```
 
-Choose a batch from **51 available queries**. The diagram describes the study workflow: categories, duplicate decisions, and the final dataset still need human review.
+The CSV keeps retained results, including rejected and unreadable pages, with their
+status. Automatic labels are suggestions; only eligible, human-reviewed findings
+enter the final study metrics. Redaction is best effort, so keep the CSV private.
 
 ## Features
 
